@@ -1,0 +1,9 @@
+.env
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.parquet
+outputs/
+logs/
+.benchmarks/
+.DS_Store
