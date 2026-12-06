@@ -12,6 +12,7 @@ import pytest
 from src.backtest.diagnostics import DSRReport, OverfittingDiagnostics
 from src.backtest.engine import BacktestEngine
 from src.backtest.tearsheet import TearsheetGenerator
+from src.ccfa_strategy import CCFAStrategy
 from src.config import BacktestConfig
 from src.data.market_data import compute_next_open_returns
 from src.strategy import BaseStrategy, ExampleSMACrossoverStrategy
@@ -246,3 +247,73 @@ def test_purged_wf_cv_dsr_and_tearsheet(config, synthetic_market, tmp_path):
     assert written == str(out_html.resolve())
     assert out_html.exists()
     assert "plotly" in out_html.read_text(encoding="utf-8").lower()
+
+
+@pytest.mark.parametrize("with_ais", [False, True])
+@pytest.mark.parametrize("fusion_mode", ["separate_z", "ais_only", "buoy_only"])
+@pytest.mark.parametrize("strict_no_buoy_ffill", [False, True])
+def test_ccfa_future_shock_and_truncation_invariance(with_ais, fusion_mode, strict_no_buoy_ffill):
+    """Verify CCFAStrategy passes future-shock and truncation invariance across fusion & staleness modes."""
+    rng = np.random.default_rng(77)
+    dates = pd.date_range("2022-01-03", periods=150, freq="B")
+    prices = pd.DataFrame(
+        100.0 + rng.normal(0.0, 1.0, (len(dates), 3)),
+        index=dates,
+        columns=["FRO", "STNG", "USO"],
+    )
+    exog = pd.DataFrame(
+        {
+            "weather_raw": rng.uniform(5.0, 35.0, len(dates)),
+            "article_count": rng.integers(5, 100, len(dates)).astype(float),
+            "ovx": rng.uniform(20.0, 60.0, len(dates)),
+        },
+        index=dates,
+    )
+    if with_ais:
+        exog["avg_sog"] = rng.uniform(8.0, 14.0, len(dates))
+        exog["dwell_count"] = rng.integers(10, 60, len(dates)).astype(float)
+        # Buoy age (mix of observed=0.0 and stale>0 days)
+        ages = np.where((np.arange(len(dates)) % 4) == 0, 0.0, 2.0)
+        exog["buoy_age_days"] = ages
+        # Sparse real AIS columns (NaNs in early slice to mirror partial AIS coverage)
+        ais_sog = pd.Series(rng.uniform(7.0, 13.0, len(dates)), index=dates)
+        ais_dwell = pd.Series(rng.integers(5, 45, len(dates)).astype(float), index=dates)
+        ais_sog.iloc[:30] = np.nan
+        ais_dwell.iloc[:30] = np.nan
+        exog["ais_avg_sog"] = ais_sog
+        exog["ais_dwell_count"] = ais_dwell
+
+    base_w = CCFAStrategy(
+        exog_panel=exog,
+        z_window=60,
+        hold_bars=5,
+        fusion_mode=fusion_mode,
+        strict_no_buoy_ffill=strict_no_buoy_ffill,
+    ).generate_weights(prices)
+
+    cutoff_idx = 110
+    cutoff_dt = dates[cutoff_idx]
+
+    shocked_exog = exog.copy()
+    shocked_exog.iloc[cutoff_idx + 1 :] = 9999.0
+    shocked_prices = prices.copy()
+    shocked_prices.iloc[cutoff_idx + 1 :] = 1e5
+
+    shocked_w = CCFAStrategy(
+        exog_panel=shocked_exog,
+        z_window=60,
+        hold_bars=5,
+        fusion_mode=fusion_mode,
+        strict_no_buoy_ffill=strict_no_buoy_ffill,
+    ).generate_weights(shocked_prices)
+    trunc_w = CCFAStrategy(
+        exog_panel=exog.iloc[: cutoff_idx + 1],
+        z_window=60,
+        hold_bars=5,
+        fusion_mode=fusion_mode,
+        strict_no_buoy_ffill=strict_no_buoy_ffill,
+    ).generate_weights(prices.iloc[: cutoff_idx + 1])
+
+    pd.testing.assert_frame_equal(base_w.loc[:cutoff_dt], shocked_w.loc[:cutoff_dt], atol=1e-12, rtol=0.0)
+    pd.testing.assert_frame_equal(base_w.loc[:cutoff_dt], trunc_w.loc[:cutoff_dt], atol=1e-12, rtol=0.0)
+    assert (base_w.abs().sum(axis=1) <= 1.0 + 1e-12).all()

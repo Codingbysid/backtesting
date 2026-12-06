@@ -1,0 +1,12 @@
+.git
+data
+outputs
+logs
+reports
+tests
+**/*.parquet
+**/*.html
+**/__pycache__
+.pytest_cache
+.env
+*.md
