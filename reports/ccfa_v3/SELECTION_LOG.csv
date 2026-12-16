@@ -1,0 +1,17 @@
+train_through,decision_start,decision_end,selected_pair,inner_best_sharpe_1_5x,n_positive_pairs,invvol_w_prod,invvol_w_rv,stage,admitted_sleeves,n_admitted,inner_scores
+2024-12-16,2025-01-02,2025-04-03,FRO_INSW,1.0687401895714934,1.0,0.7,0.3,V2.2_pair_selection,,,
+2025-03-20,2025-04-04,2025-07-07,TRMD_ASC,1.205558027500874,4.0,0.7,0.3,V2.2_pair_selection,,,
+2025-06-20,2025-07-08,2025-10-03,STNG_ASC,1.2200179982571502,4.0,0.7,0.3,V2.2_pair_selection,,,
+2025-09-19,2025-10-06,2026-01-05,STNG_ASC,0.72140076739078,3.0,0.36614616942626144,0.6338538305737386,V2.2_pair_selection,,,
+2025-12-18,2026-01-06,2026-04-07,TRMD_ASC,0.46018908685394355,2.0,0.3714790603246383,0.6285209396753618,V2.2_pair_selection,,,
+2026-03-23,2026-04-08,2026-07-08,TRMD_ASC,0.6057798451481721,4.0,0.4107607393901393,0.5892392606098608,V2.2_pair_selection,,,
+2026-06-23,2026-07-09,2026-10-06,TRMD_ASC,0.5674561135522638,4.0,0.4106955560162426,0.5893044439837575,V2.2_pair_selection,,,
+2026-09-22,2026-10-07,2026-12-14,FRO_INSW,0.5480881039449241,4.0,0.47397582984155373,0.5260241701584463,V2.2_pair_selection,,,
+2024-12-16,2025-01-02,2025-04-03,,,,,,V3_sleeve_admission,"S1_ccfa_fade,S6_sector_etf_rv,S7_vol_regime_etf",3.0,"{'S1_ccfa_fade': 1.072, 'S6_sector_etf_rv': 2.231, 'S7_vol_regime_etf': 1.847}"
+2025-03-20,2025-04-04,2025-07-07,,,,,,V3_sleeve_admission,"S1_ccfa_fade,S6_sector_etf_rv,S7_vol_regime_etf",3.0,"{'S1_ccfa_fade': 0.992, 'S6_sector_etf_rv': 0.293, 'S7_vol_regime_etf': 0.119}"
+2025-06-20,2025-07-08,2025-10-03,,,,,,V3_sleeve_admission,"S1_ccfa_fade,S6_sector_etf_rv",2.0,"{'S1_ccfa_fade': 1.055, 'S6_sector_etf_rv': 0.365}"
+2025-09-19,2025-10-06,2026-01-05,,,,,,V3_sleeve_admission,"S1_ccfa_fade,S2_dynamic_tanker_rv,S6_sector_etf_rv",3.0,"{'S1_ccfa_fade': 1.025, 'S2_dynamic_tanker_rv': 0.24, 'S6_sector_etf_rv': 0.283}"
+2025-12-18,2026-01-06,2026-04-07,,,,,,V3_sleeve_admission,"S1_ccfa_fade,S6_sector_etf_rv",2.0,"{'S1_ccfa_fade': 0.814, 'S6_sector_etf_rv': 0.796}"
+2026-03-23,2026-04-08,2026-07-08,,,,,,V3_sleeve_admission,"S1_ccfa_fade,S6_sector_etf_rv",2.0,"{'S1_ccfa_fade': 0.947, 'S6_sector_etf_rv': 0.608}"
+2026-06-23,2026-07-09,2026-10-06,,,,,,V3_sleeve_admission,"S1_ccfa_fade,S6_sector_etf_rv",2.0,"{'S1_ccfa_fade': 1.162, 'S6_sector_etf_rv': 0.376}"
+2026-09-22,2026-10-07,2026-12-14,,,,,,V3_sleeve_admission,"S1_ccfa_fade,S6_sector_etf_rv",2.0,"{'S1_ccfa_fade': 1.096, 'S6_sector_etf_rv': 0.182}"
