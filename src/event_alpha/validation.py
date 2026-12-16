@@ -10,6 +10,7 @@ import pandas as pd
 from scipy.stats import kurtosis, norm, skew
 
 from src.event_alpha.config import TICKER_TO_SECTOR, EventAlphaConfig
+from src.event_alpha.frequency import compute_weekly_distribution as compute_weekly_distribution
 from src.event_alpha.portfolio import simulate_overlapping_events
 from src.event_alpha.signals import EventCandidate
 
@@ -226,34 +227,4 @@ def ex_best_trades_sensitivity(
             "expectancy_bps": round(float(rem["net_ret"].mean() * 10_000.0), 2) if not rem.empty else 0.0,
             "daily_sharpe": round(_calc_sharpe(adj_daily), 4),
         }
-    return out
-
-
-def compute_weekly_distribution(trades_df: pd.DataFrame, calendar: pd.DatetimeIndex) -> pd.DataFrame:
-    """Aggregate exact funded entries per week across every week in the trading calendar."""
-    cal_df = pd.DataFrame({"date": calendar})
-    iso = cal_df["date"].dt.isocalendar()
-    cal_df["week"] = iso["year"].astype(str) + "-W" + iso["week"].astype(str).str.zfill(2)
-    weeks = cal_df.groupby("week", sort=False)["date"].agg(["min", "max"]).rename(
-        columns={"min": "week_start", "max": "week_end"}
-    )
-
-    if trades_df.empty:
-        weeks["total_entries"] = 0
-        return weeks.reset_index()
-
-    tr = trades_df.copy()
-    ed = pd.to_datetime(tr["entry_date"])
-    t_iso = ed.dt.isocalendar()
-    tr["week"] = t_iso["year"].astype(str) + "-W" + t_iso["week"].astype(str).str.zfill(2)
-
-    tot = tr.groupby("week").size().rename("total_entries")
-    by_sleeve = tr.pivot_table(index="week", columns="sleeve", values="trade_id", aggfunc="count", fill_value=0)
-    out = weeks.join(tot, how="left").join(by_sleeve, how="left").fillna(0)
-    for col in out.columns:
-        if col not in ("week_start", "week_end"):
-            out[col] = out[col].astype(int)
-    out = out.reset_index()
-    out["week_start"] = out["week_start"].dt.strftime("%Y-%m-%d")
-    out["week_end"] = out["week_end"].dt.strftime("%Y-%m-%d")
     return out

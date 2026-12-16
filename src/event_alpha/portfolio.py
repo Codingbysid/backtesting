@@ -8,6 +8,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from src.event_alpha.frequency import weeks, in_target
 from src.event_alpha.config import EventAlphaConfig
 from src.event_alpha.signals import EventCandidate
 
@@ -57,13 +58,10 @@ def simulate_overlapping_events(
     """
     cal = pd.DatetimeIndex(opens.index).sort_values().unique()
     if eval_start is not None:
-        cal_mask = cal >= pd.Timestamp(eval_start)
-        if eval_end is not None:
-            cal_mask &= cal <= pd.Timestamp(eval_end)
-        # Keep opens slice aligned cleanly
-        opens_work = opens.loc[cal[cal_mask]]
-    else:
-        opens_work = opens.loc[cal]
+        cal = cal[cal >= pd.Timestamp(eval_start)]
+    if eval_end is not None:
+        cal = cal[cal <= pd.Timestamp(eval_end)]
+    opens_work = opens.loc[cal]
 
     dates = list(opens_work.index)
     n_bars = len(dates)
@@ -238,7 +236,10 @@ def simulate_overlapping_events(
     years = max(len(net_r) / 252.0, 1e-6)
     cagr = float(nav.iloc[-1] ** (1.0 / years) - 1.0) if nav.iloc[-1] > 0 else -1.0
 
-    trades_per_week = float(len(trades_df) / max(len(net_r) / 5.0, 1e-6)) if not trades_df.empty else 0.0
+    n_weeks = len(weeks(daily_df.index))
+    if int(daily_df["new_entries"].sum()) != len(trades_df):
+        raise ValueError("Funded entries do not reconcile to completed lots")
+    trades_per_week = len(trades_df) / n_weeks
     expectancy_bps = float(trades_df["net_ret"].mean() * 10_000.0) if not trades_df.empty else 0.0
     win_rate = float((trades_df["net_ret"] > 0).mean() * 100.0) if not trades_df.empty else 0.0
 
@@ -249,6 +250,8 @@ def simulate_overlapping_events(
             "n_bars": int(len(net_r)),
             "n_trades": int(len(trades_df)),
             "trades_per_year": round(float(len(trades_df) / years), 2),
+            "calendar_weeks": n_weeks,
+            "frequency_pass": in_target(len(trades_df), n_weeks),
             "trades_per_week": round(trades_per_week, 3),
             "net_sharpe": round(ann_sr, 4),
             "cagr_pct": round(cagr * 100.0, 2),

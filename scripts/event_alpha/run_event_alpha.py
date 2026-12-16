@@ -168,7 +168,7 @@ def main() -> int:
     print("[3/6] Running non-ML event studies & full trial registry...")
     trials_list, event_sets = _trial_grid(panels, form4_df, opens, cfg)
     trials_df = pd.DataFrame(trials_list)
-    n_total_trials = len(trials_df) + 2  # + combined combinations tested
+    n_total_trials = len(trials_df) + 3  # + combined combinations tested
 
     # Select canonical baseline sleeve specs strictly from pre-registered design (no holdout fitting)
     s1_events = event_sets["S1_form4_ins2_h20"]
@@ -181,6 +181,8 @@ def main() -> int:
         "S2_abn_vol_cont": s2_events,
         "S3_ind_dislocation": s3_events,
         "Combined_3_Sleeves": comb_events,
+        # Exploratory ablation. Re-run admission with capacity freed by excluding S3.
+        "S1_S2_exploratory": s1_events + s2_events,
     }
 
     print("[4/6] Simulating overlapping portfolios, cost stress, delay & validation...")
@@ -276,6 +278,14 @@ def main() -> int:
     comparison_df.to_csv(rep_dir / "STRATEGY_COMPARISON.csv", index=False)
     comb_trades.to_csv(rep_dir / "TRADE_LEDGER.csv", index=False)
     weekly_df.to_csv(rep_dir / "WEEKLY_DISTRIBUTION.csv", index=False)
+    weekly_books = {}
+    for label, stats in detail_stats.items():
+        result = stats["full"]
+        dist = compute_weekly_distribution(result["trades"], result["daily"].index)
+        weekly_books[label] = dist.set_index("week")["total_entries"]
+        if label == "S1_S2_exploratory":
+            result["trades"].to_csv(rep_dir / "S1_S2_LEDGER.csv", index=False)
+    pd.DataFrame(weekly_books).to_csv(rep_dir / "WEEKLY_BY_BOOK.csv")
     trials_df.to_csv(out_dir / "research_trials.csv", index=False)
 
     generate_event_alpha_dashboard(
@@ -286,6 +296,8 @@ def main() -> int:
         frozen_eval_start=cfg.frozen_eval_start,
         out_html=out_dir / "event_alpha_dashboard.html",
     )
+
+    (rep_dir / "event_alpha_dashboard.html").write_bytes((out_dir / "event_alpha_dashboard.html").read_bytes())
 
     # 1. EVENT_ALPHA_ARCHITECTURE.md
     (rep_dir / "EVENT_ALPHA_ARCHITECTURE.md").write_text(
@@ -344,7 +356,7 @@ def main() -> int:
             [
                 "# Event Study & Full Trial Registry (Zero ML)",
                 "",
-                f"Tested **{n_total_trials}** pre-registered combinations without tuning on the frozen `2025-2026` holdout.",
+                f"DSR trial budget **{n_total_trials}**. The S1+S2 ablation was added after observing 2025–2026 and is retrospective.",
                 "",
                 trials_df.to_markdown(index=False),
                 "",
@@ -395,7 +407,7 @@ def main() -> int:
     cm = comb_res["metrics"]
     c_row = comparison_df[comparison_df["strategy"] == "Combined_3_Sleeves"].iloc[0]
     targets_met = {
-        "freq_2_3_per_wk": cm["trades_per_week"] >= 2.0,
+        "freq_2_3_per_wk": cm["frequency_pass"],
         "net_sharpe_ge_1_40": cm["net_sharpe"] >= 1.40,
         "max_dd_le_12pct": abs(cm["max_dd_pct"]) <= 12.0,
         "pos_expectancy": cm["expectancy_bps"] > 0.0,
@@ -414,12 +426,21 @@ def main() -> int:
                 "",
                 "| Target | Threshold | Observed (`Combined_3_Sleeves`) | Pass |",
                 "| --- | --- | ---: | --- |",
-                f"| Trade Frequency | >= 2.00 / wk | {cm['trades_per_week']:.3f} / wk ({cm['n_trades']} trades) | {targets_met['freq_2_3_per_wk']} |",
+                f"| Trade Frequency | 2.00–3.00 / ISO week | {cm['trades_per_week']:.3f} / wk ({cm['n_trades']} trades) | {targets_met['freq_2_3_per_wk']} |",
                 f"| Net Sharpe | >= 1.40 | {cm['net_sharpe']:.4f} (Frozen 2025-26: {c_row['frozen_sharpe_25_26']:.4f}) | {targets_met['net_sharpe_ge_1_40']} |",
                 f"| Max Drawdown | <= 12.0% | {cm['max_dd_pct']:.2f}% | {targets_met['max_dd_le_12pct']} |",
                 f"| Positive Net Expectancy | > 0.0 bps | {cm['expectancy_bps']:.2f} bps | {targets_met['pos_expectancy']} |",
                 f"| Positive at 1.5x Costs | SR > 0.0 | {c_row['sharpe_1_5x_cost']:.4f} | {targets_met['pos_at_1_5x_cost']} |",
                 f"| Purged WF Positive Folds | >= 75.0% | {c_row['wf_pos_fold_pct']:.1f}% | {targets_met['wf_folds_ge_75pct']} |",
+                "",
+                "## Frequency by book",
+                "ISO weeks include zero-entry and partial boundary weeks. These are funded lots, not transitions from flat.",
+                "S1+S2 is a retrospective capacity-aware ablation. Its 2025–2026 results are not an untouched test.",
+                pd.DataFrame([dict(book=label, weeks=len(series), entries=int(series.sum()),
+                                  mean=round(series.mean(), 4), zero_weeks=int(series.eq(0).sum()),
+                                  weeks_in_band=int(series.between(2, 3).sum()),
+                                  mean_pass=detail_stats[label]["full"]["metrics"]["frequency_pass"])
+                              for label, series in weekly_books.items()]).to_markdown(index=False),
                 "",
                 "## Robustness Checks Summary",
                 f"- **Block Bootstrap 95% CI:** `[{c_row['boot_ci95_low']:.4f}, {c_row['boot_ci95_high']:.4f}]`",
