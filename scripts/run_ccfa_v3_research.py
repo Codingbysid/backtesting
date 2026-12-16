@@ -11,6 +11,7 @@ Never touches production V1 files, `data/paper_trading.db`, or AWS.
 
 from __future__ import annotations
 
+import argparse
 import json
 import platform
 import subprocess
@@ -27,6 +28,7 @@ import scipy
 import statsmodels
 import yfinance
 
+from src.ccfa_v3.frequency import audit, decision
 from src.ccfa_v3.engine import reconcile_fixed_share_drift, simulate_v3
 from src.ccfa_v3.metrics import (
     LEDGER_COLS,
@@ -43,7 +45,7 @@ from src.ccfa_v3.panel_builder import (
     sha256_file,
     verify_v1_snapshot_baseline,
 )
-from src.ccfa_v3.strategies import build_v3_portfolio_combinations, build_v3_sleeves
+from src.ccfa_v3.strategies import build_v3_portfolio_combinations, build_v3_sleeves, sector_forecast
 from src.ccfa_v3.v22_nested import (
     build_nested_rv_and_mixes,
     build_pair_books,
@@ -104,18 +106,26 @@ def _load_wide_panel(panel_csv: Path) -> tuple[pd.DataFrame, pd.DataFrame, pd.Da
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--cached-panel", type=Path, help="Offline evaluation using an existing V3 panel")
+    args = parser.parse_args()
+    global OUT_REPORTS, OUT_DATA
+    if args.cached_panel:
+        OUT_REPORTS = ROOT / "outputs" / "ccfa_v3" / "offline_research"
+        OUT_DATA = OUT_REPORTS
     OUT_DATA.mkdir(parents=True, exist_ok=True)
     OUT_REPORTS.mkdir(parents=True, exist_ok=True)
 
-    v1_check = verify_v1_snapshot_baseline(SNAP_DIR)
-    panel_info = build_v3_panel(
-        snap_dir=SNAP_DIR,
-        tanker_cache_path=TANKER_CACHE,
-        market_cache_path=MKT_CACHE,
-        out_panel_csv=PANEL_CSV,
-    )
-
-    opens, closes, cost_bps, borrow_bps, eligible, kind, scores = _load_wide_panel(PANEL_CSV)
+    if not args.cached_panel:
+        v1_check = verify_v1_snapshot_baseline(SNAP_DIR)
+        panel_info = build_v3_panel(
+            snap_dir=SNAP_DIR, tanker_cache_path=TANKER_CACHE,
+            market_cache_path=MKT_CACHE, out_panel_csv=PANEL_CSV,
+        )
+    panel = args.cached_panel or PANEL_CSV
+    opens, closes, cost_bps, borrow_bps, eligible, kind, scores = _load_wide_panel(panel)
+    if len(opens) < EVAL_START_POS + 64:
+        raise ValueError("need at least 316 sessions")
     eval_slice = slice(EVAL_START_POS, None)
     op_e = opens.iloc[eval_slice]
     c_e = cost_bps.iloc[eval_slice]
@@ -183,6 +193,10 @@ def main() -> None:
     # V3 portfolio combinations
     for v3name, pw in v3_portfolios.items():
         candidates[v3name] = (pw, v3_sleeves, v3_scales[v3name], True, "V3_portfolio")
+
+    # Separate trial so the original seven-sleeve baseline remains comparable.
+    forecast = sector_forecast(opens, closes, eligible, cost_bps, borrow_bps)
+    candidates["S8_sector_forecast"] = (forecast, None, None, True, "V3_sleeve")
 
     # Market/sector controls
     for cname, cw in controls.items():
@@ -313,16 +327,22 @@ def main() -> None:
         "mode": "SHADOW_DISABLED",
         "initial_capital_usd": 100000.0,
         "sqlite_db_path": "outputs/ccfa_v3/shadow_v3_disabled.sqlite",
-        "candidate_portfolio": "P2_80_20_prod_rv",
+        "candidate_portfolio": None,
         "note": "Retrospective 2024-2026 research only. Must NOT be enabled without explicit approval.",
     }
     (OUT_DATA / "shadow_config_disabled.json").write_text(json.dumps(shadow_cfg, indent=2) + "\n")
 
     # Write reports
-    _write_manifest_and_gaps(v1_check, panel_info)
+    if args.cached_panel:
+        (OUT_REPORTS / "DATA_MANIFEST.md").write_text(
+            f"Offline panel SHA256 {sha256_file(panel)}. V1 source replay skipped. "
+            f"Dates {opens.index.min().date()} through {opens.index.max().date()}.\n")
+    else:
+        _write_manifest_and_gaps(v1_check, panel_info)
     _write_v22_audit(v22_sel_log, comp_df, drift_df, rand_v1, rand_rv)
     _write_v3_report(comp_df, sleeve_corr, contrib_df, v3_admit_log)
-    _write_decision(comp_df, weekly_df, contrib_df, panel_info)
+    audit(OUT_REPORTS, op_e.index[-1])
+    (OUT_REPORTS / "DECISION.md").write_text(decision(comp_df))
 
     print(f"CCFA V2.2 & V3 research complete. Reports written to {OUT_REPORTS}")
 
@@ -468,81 +488,6 @@ def _write_v3_report(
         "",
     ]
     (OUT_REPORTS / "V3_SLEEVE_AND_PORTFOLIO_REPORT.md").write_text("\n".join(lines))
-
-
-def _write_decision(
-    comp_df: pd.DataFrame,
-    weekly_df: pd.DataFrame,
-    contrib_df: pd.DataFrame,
-    panel_info: dict,
-) -> None:
-    v1_row = comp_df[comp_df["Strategy"] == "V1_production"].iloc[0]
-    eq7_row = comp_df[comp_df["Strategy"] == "V3_equal_budget_all7"].iloc[0]
-    nest_row = comp_df[comp_df["Strategy"] == "V3_nested_admitted"].iloc[0]
-    p2_row = comp_df[comp_df["Strategy"] == "P2_80_20_prod_rv"].iloc[0]
-    p4_row = comp_df[comp_df["Strategy"] == "P4_80_20_basket_rv"].iloc[0]
-
-    best_alpha = comp_df[~comp_df["Family"].isin(["Control", "V2.2_exploratory"])].sort_values("Net_Sharpe", ascending=False).iloc[0]
-    sleeves_only = comp_df[comp_df["Family"].isin(["V3_sleeve", "V2.2_nested"])].copy()
-    rejected_list = sleeves_only[sleeves_only["Recommendation"] == "REJECT"]["Strategy"].tolist()
-
-    # Check if ANY strategy hit 2-3 weekly entries with Net Sharpe >= 1.40
-    passes_both = comp_df[
-        ((comp_df["Genuine_Entries_Per_Week"] >= 2.0) | (comp_df["Independent_Events_Per_Week"] >= 2.0))
-        & (comp_df["Net_Sharpe"] >= 1.40)
-        & (comp_df["Sharpe_1_5x_Costs"] > 0.0)
-    ]
-
-    # Most diversifying non-CCFA sleeve with lowest correlation / positive or near-zero drag
-    div_df = contrib_df[contrib_df["Sleeve"] != "S1_ccfa_fade"].sort_values("Corr_With_S1_CCFA")
-    most_div = div_df.iloc[0] if not div_df.empty else None
-
-    lines = [
-        "# CCFA V2.2 & V3 Research Decision Report",
-        "",
-        "## Executive Comparison Table (Outer Period `2025-01-02` to `2026-12-14`)",
-        "",
-        "```",
-        _fmt(
-            comp_df,
-            [
-                "Strategy",
-                "Net_Sharpe",
-                "Gross_Sharpe",
-                "CAGR",
-                "Maximum_Drawdown",
-                "Calmar",
-                "Completed_Trades",
-                "Genuine_Entries_Per_Week",
-                "Independent_Events_Per_Week",
-                "Pct_Zero_Trade_Weeks",
-                "Pct_Weeks_2_3_Trades",
-                "Annual_Turnover",
-                "Annual_Transaction_Costs",
-                "Net_Expectancy",
-                "Sharpe_1_5x_Costs",
-                "Sharpe_2x_Costs",
-                "Positive_Validation_Folds",
-                "Deflated_Sharpe_Probability",
-                "Recommendation",
-            ],
-        ),
-        "```",
-        "",
-        "## Explicit Answers to the 9 Required Questions",
-        "",
-        f"1. **Did we achieve 2–3 genuine trades per week?** **{'YES' if not passes_both.empty else 'NO'}**. Under KPI 1 (portfolio entries from flat), the highest rate among all tested portfolios is `{comp_df['Genuine_Entries_Per_Week'].max():.3f}` entries/week (`{comp_df.loc[comp_df['Genuine_Entries_Per_Week'].idxmax(), 'Strategy']}`). Under KPI 2 (distinct funded sleeve openings after netting), `V3_equal_budget_all7` generates `{eq7_row['Independent_Events_Per_Week']:.3f}` funded openings/week (because daily reversal/gap/sector sleeves stay continuously invested and flip/rebalance), while `V3_nested_admitted` generates `{nest_row['Independent_Events_Per_Week']:.3f}`/week.",
-        f"2. **Did we achieve this after transaction costs?** **NO**. Zero strategies achieved both `2–3` weekly trades and positive/target risk-adjusted performance after costs. The high-frequency equity/ETF sleeves (`S3_equity_reversal`, `S4_equity_momentum`, `S5_overnight_gap_delayed`, `S6_sector_etf_rv`, `S7_vol_regime_etf`) lose money after realistic `5–15 bps` fees and `50–200 bps/yr` borrow (`V3_equal_budget_all7` Net Sharpe `{eq7_row['Net_Sharpe']:.3f}`, Max DD `{eq7_row['Maximum_Drawdown']:.2%}`).",
-        f"3. **Which individual strategy contributes the most alpha?** **`{best_alpha['Strategy']}`** (Net Sharpe `{best_alpha['Net_Sharpe']:.3f}`, 1.5x cost Sharpe `{best_alpha['Sharpe_1_5x_Costs']:.3f}`). Among individual sleeves, `S1_ccfa_fade` (`V1_production`: Net Sharpe `{v1_row['Net_Sharpe']:.3f}`, CAGR `{v1_row['CAGR']:.2%}`, Net Expectancy `{v1_row['Net_Expectancy']*1e4:.1f} bps`) carries essentially all genuine positive alpha.",
-        f"4. **Which strategy contributes the most diversification?** **`{most_div['Sleeve'] if most_div is not None else 'S2_dynamic_tanker_rv'}`** (correlation with `S1_ccfa_fade` = `{most_div['Corr_With_S1_CCFA']:.3f}`), while `S2_dynamic_tanker_rv` (`corr = {contrib_df.loc[contrib_df['Sleeve']=='S2_dynamic_tanker_rv', 'Corr_With_S1_CCFA'].iloc[0]:.3f}`) reduces portfolio drawdown in `P2_80_20_prod_rv` (`{p2_row['Maximum_Drawdown']:.2%}` vs `{v1_row['Maximum_Drawdown']:.2%}`) and `P4_80_20_basket_rv` (`{p4_row['Maximum_Drawdown']:.2%}`), though standalone nested RV has Net Sharpe `{comp_df.loc[comp_df['Strategy']=='V22_nested_rv', 'Net_Sharpe'].iloc[0]:.3f}`.",
-        f"5. **Which strategies should be rejected?** **`{', '.join(rejected_list)}`** — all fail after realistic transaction and borrow costs (`Sharpe_1_5x_Costs <= 0` or negative Net Sharpe).",
-        f"6. **Does the combined portfolio outperform V1?** **NO on Net Sharpe, YES on Drawdown for V2.2 80/20 mixes.** `V3_equal_budget_all7` sharply underperforms `V1_production` (`{eq7_row['Net_Sharpe']:.3f}` vs `{v1_row['Net_Sharpe']:.3f}`). `V3_nested_admitted` (`{nest_row['Net_Sharpe']:.3f}`) closely tracks V1 because inner validation rejects weak sleeves. `P4_80_20_basket_rv` (`{p4_row['Net_Sharpe']:.3f}` Net Sharpe, `{p4_row['Maximum_Drawdown']:.2%}` Max DD) and `P2_80_20_prod_rv` (`{p2_row['Net_Sharpe']:.3f}` Net Sharpe, `{p2_row['Maximum_Drawdown']:.2%}` Max DD) improve drawdown/Calmar over `V1_production` (`{v1_row['Net_Sharpe']:.3f}`, `{v1_row['Maximum_Drawdown']:.2%}`), though at slightly lower Net Sharpe.",
-        f"7. **Is the improvement statistically credible?** **NO**. Paired block bootstrap 95% Sharpe difference CI vs `V1_production` for `P2_80_20_prod_rv` is `[{p2_row['Bootstrap_CI95_Low']:.3f}, {p2_row['Bootstrap_CI95_High']:.3f}]` (`p = {p2_row['Bootstrap_p_vs_V1']:.3f}`), and for `P4_80_20_basket_rv` is `[{p4_row['Bootstrap_CI95_Low']:.3f}, {p4_row['Bootstrap_CI95_High']:.3f}]` (`p = {p4_row['Bootstrap_p_vs_V1']:.3f}`). Also, full-sample `V21_exploratory_FRO_INSW` (`{comp_df.loc[comp_df['Strategy']=='V21_exploratory_FRO_INSW','Net_Sharpe'].iloc[0]:.3f}`) collapses to `{comp_df.loc[comp_df['Strategy']=='V22_nested_rv','Net_Sharpe'].iloc[0]:.3f}` under strict nested selection.",
-        f"8. **Which portfolio should enter forward shadow testing?** Keep **V1 live/paper running unchanged**. If any new research book enters disabled/fresh-capital forward shadow testing, **`P4_80_20_basket_rv`** or **`P2_80_20_prod_rv`** (prepared in `outputs/ccfa_v3/shadow_config_disabled.json`, currently `enabled: false`) are the only credible candidates (`Net Sharpe >= 1.40`, `|Max DD| <= 12%`, `Sharpe_1_5x > 0`, `Positive Folds >= 75%`), though still at `~0.19–0.21` entries/week (not 2–3/week).",
-        f"9. **What data or implementation limitations remain?** (a) Retrospective 2024–2026 sample already observed during V1/V2; (b) Survivorship bias in the `{panel_info['n_sector_equities']}` US sector equities and `{panel_info['n_tankers']}` tankers due to missing point-in-time historical index constituents and delisted equities in `yfinance`; (c) Missing `2026-12-15` opens and 3 excluded tickers (`{list(panel_info['excluded_tickers'].keys())}`); (d) Constant modelled borrow (`200 bps/yr` stocks, `50 bps/yr` ETFs) rather than historical locate quotes; (e) Single-pair top-1/bottom-1 cross-sectional spread concentration in the starter `S3–S7` definitions.",
-        "",
-    ]
-    (OUT_REPORTS / "DECISION.md").write_text("\n".join(lines))
 
 
 if __name__ == "__main__":

@@ -1,40 +1,45 @@
-# CCFA V2.2 & V3 Research Decision Report
+# CCFA research decision
 
-## Executive Comparison Table (Outer Period `2025-01-02` to `2026-12-14`)
+All rates include weeks with zero entries. A portfolio entry requires a transition from flat.
+Sleeve openings are a separate diagnostic. Overlapping signals need not be independent.
 
-```
-                Strategy Net_Sharpe Gross_Sharpe   CAGR Maximum_Drawdown Calmar Completed_Trades Genuine_Entries_Per_Week Independent_Events_Per_Week Pct_Zero_Trade_Weeks Pct_Weeks_2_3_Trades Annual_Turnover Annual_Transaction_Costs Net_Expectancy Sharpe_1_5x_Costs Sharpe_2x_Costs Positive_Validation_Folds Deflated_Sharpe_Probability       Recommendation
-  V1_production_noborrow      1.544        1.787  0.161           -0.108  1.489           15.000                    0.146                       0.146                0.854                0.000          16.008                    0.026          0.020             1.419           1.292                     0.625                       0.575 RESEARCH_DIVERSIFIER
-           V1_production      1.541        1.787  0.161           -0.108  1.484           15.000                    0.146                       0.146                0.854                0.000          16.008                    0.026          0.020             1.414           1.286                     0.625                       0.572 RESEARCH_DIVERSIFIER
-V21_exploratory_FRO_INSW      0.775        1.269  0.048           -0.039  1.236           12.000                    0.117                       0.117                0.883                0.000          10.821                    0.030          0.008             0.534           0.299                     0.875                       0.159 RESEARCH_DIVERSIFIER
-           V22_nested_rv      0.019        0.502 -0.002           -0.086 -0.019           14.000                    0.136                       0.136                0.864                0.000          12.637                    0.038         -0.000            -0.224          -0.465                     0.500                       0.020               REJECT
-        P2_80_20_prod_rv      1.520        1.853  0.128           -0.091  1.401           22.000                    0.214                       0.282                0.786                0.000          15.258                    0.028          0.011             1.349           1.176                     0.625                       0.555 RESEARCH_DIVERSIFIER
-        P3_70_30_prod_rv      1.472        1.858  0.112           -0.083  1.349           22.000                    0.214                       0.282                0.786                0.000          14.883                    0.029          0.010             1.275           1.076                     0.625                       0.522 RESEARCH_DIVERSIFIER
-      P4_80_20_basket_rv      1.572        1.957  0.120           -0.057  2.088           22.000                    0.214                       0.282                0.786                0.000          15.568                    0.030          0.010             1.372           1.170                     0.625                       0.606 RESEARCH_DIVERSIFIER
-      P5_70_30_basket_rv      1.508        1.948  0.104           -0.053  1.975           22.000                    0.214                       0.282                0.786                0.000          15.178                    0.031          0.009             1.282           1.052                     0.500                       0.559 RESEARCH_DIVERSIFIER
-         P6_70_30_mod_rv      1.492        1.946  0.129           -0.062  2.090           31.000                    0.301                       0.369                0.699                0.000          21.289                    0.039          0.008             1.261           1.028                     0.750                       0.562      SHADOW_LOW_FREQ
-       P7_invvol_prod_rv      0.985        1.439  0.070           -0.083  0.845           22.000                    0.214                       0.282                0.786                0.000          15.100                    0.033          0.006             0.753           0.521                     0.500                       0.244 RESEARCH_DIVERSIFIER
-   P8_gross_norm_prod_rv      1.070        1.592  0.128           -0.128  1.002           22.000                    0.214                       0.282                0.786                0.000          28.156                    0.063          0.011             0.805           0.540                     0.500                       0.281               REJECT
-      S3_equity_reversal     -3.162       -1.241 -0.597           -0.845 -0.706           19.000                    0.184                       0.233                0.825                0.010         474.566                    0.528         -0.077            -4.120          -5.076                     0.250                       0.000               REJECT
-      S4_equity_momentum     -1.415       -1.074 -0.490           -0.753 -0.650            1.000                    0.010                       0.010                0.990                0.000         116.189                    0.142         -0.728            -1.585          -1.753                     0.250                       0.000               REJECT
-S5_overnight_gap_delayed     -1.799       -0.391 -0.405           -0.669 -0.606           95.000                    0.922                       0.990                0.252                0.175         333.074                    0.378         -0.010            -2.496          -3.186                     0.125                       0.000               REJECT
-        S6_sector_etf_rv     -0.025        0.452 -0.024           -0.153 -0.154           68.000                    0.660                       0.670                0.447                0.107         181.770                    0.093         -0.000            -0.264          -0.503                     0.500                       0.018               REJECT
-       S7_vol_regime_etf     -0.335        0.112 -0.027           -0.123 -0.221           40.000                    0.388                       0.466                0.689                0.068          65.582                    0.033         -0.001            -0.557          -0.778                     0.250                       0.005               REJECT
-    V3_equal_budget_all7     -2.564       -0.824 -0.229           -0.424 -0.540            1.000                    0.010                       2.631                0.990                0.000         167.366                    0.173         -0.396            -3.430          -4.292                     0.125                       0.000               REJECT
-      V3_nested_admitted      0.545        1.078  0.053           -0.074  0.707           53.000                    0.515                       0.961                0.553                0.068          91.407                    0.056          0.002             0.278           0.010                     0.875                       0.093 RESEARCH_DIVERSIFIER
-      V3_invvol_admitted      0.747        1.261  0.066           -0.060  1.108           53.000                    0.515                       0.961                0.553                0.068          70.305                    0.048          0.002             0.488           0.229                     0.750                       0.151 RESEARCH_DIVERSIFIER
-          Control_SPY_BH      0.688        0.691  0.058           -0.103  0.565            1.000                    0.010                       0.010                0.990                0.000           0.516                    0.000          0.116             0.686           0.685                     0.625                       0.133 RESEARCH_DIVERSIFIER
-  Control_EW_Sector_ETFs      0.884        0.887  0.122           -0.156  0.782            1.000                    0.010                       0.010                0.990                0.000           1.033                    0.001          0.250             0.882           0.880                     0.875                       0.195               REJECT
-```
+- Portfolios averaging 2–3 entries per week — None
+- Portfolios meeting frequency and all performance gates — None
+- Below target but passing performance gates — P6_70_30_mod_rv
+- Books with 2–3 funded sleeve openings per week — V3_equal_budget_all7
 
-## Explicit Answers to the 9 Required Questions
+The gates require net Sharpe ≥ 1.40, drawdown magnitude ≤ 12%, positive expectancy, positive Sharpe at 1.5× costs and after removing the best three episodes, and at least 75% positive folds. Controls and hindsight selections are excluded.
+Retrospective research only. Keep forward configurations disabled.
 
-1. **Did we achieve 2–3 genuine trades per week?** **NO**. Under KPI 1 (portfolio entries from flat), the highest rate among all tested portfolios is `0.922` entries/week (`S5_overnight_gap_delayed`). Under KPI 2 (distinct funded sleeve openings after netting), `V3_equal_budget_all7` generates `2.631` funded openings/week (because daily reversal/gap/sector sleeves stay continuously invested and flip/rebalance), while `V3_nested_admitted` generates `0.961`/week.
-2. **Did we achieve this after transaction costs?** **NO**. Zero strategies achieved both `2–3` weekly trades and positive/target risk-adjusted performance after costs. The high-frequency equity/ETF sleeves (`S3_equity_reversal`, `S4_equity_momentum`, `S5_overnight_gap_delayed`, `S6_sector_etf_rv`, `S7_vol_regime_etf`) lose money after realistic `5–15 bps` fees and `50–200 bps/yr` borrow (`V3_equal_budget_all7` Net Sharpe `-2.564`, Max DD `-42.41%`).
-3. **Which individual strategy contributes the most alpha?** **`P4_80_20_basket_rv`** (Net Sharpe `1.572`, 1.5x cost Sharpe `1.372`). Among individual sleeves, `S1_ccfa_fade` (`V1_production`: Net Sharpe `1.541`, CAGR `16.05%`, Net Expectancy `199.2 bps`) carries essentially all genuine positive alpha.
-4. **Which strategy contributes the most diversification?** **`S3_equity_reversal`** (correlation with `S1_ccfa_fade` = `-0.019`), while `S2_dynamic_tanker_rv` (`corr = -0.008`) reduces portfolio drawdown in `P2_80_20_prod_rv` (`-9.12%` vs `-10.82%`) and `P4_80_20_basket_rv` (`-5.73%`), though standalone nested RV has Net Sharpe `0.019`.
-5. **Which strategies should be rejected?** **`V22_nested_rv, S3_equity_reversal, S4_equity_momentum, S5_overnight_gap_delayed, S6_sector_etf_rv, S7_vol_regime_etf`** — all fail after realistic transaction and borrow costs (`Sharpe_1_5x_Costs <= 0` or negative Net Sharpe).
-6. **Does the combined portfolio outperform V1?** **NO on Net Sharpe, YES on Drawdown for V2.2 80/20 mixes.** `V3_equal_budget_all7` sharply underperforms `V1_production` (`-2.564` vs `1.541`). `V3_nested_admitted` (`0.545`) closely tracks V1 because inner validation rejects weak sleeves. `P4_80_20_basket_rv` (`1.572` Net Sharpe, `-5.73%` Max DD) and `P2_80_20_prod_rv` (`1.520` Net Sharpe, `-9.12%` Max DD) improve drawdown/Calmar over `V1_production` (`1.541`, `-10.82%`), though at slightly lower Net Sharpe.
-7. **Is the improvement statistically credible?** **NO**. Paired block bootstrap 95% Sharpe difference CI vs `V1_production` for `P2_80_20_prod_rv` is `[-0.262, 0.215]` (`p = 0.564`), and for `P4_80_20_basket_rv` is `[-0.499, 0.585]` (`p = 0.459`). Also, full-sample `V21_exploratory_FRO_INSW` (`0.775`) collapses to `0.019` under strict nested selection.
-8. **Which portfolio should enter forward shadow testing?** Keep **V1 live/paper running unchanged**. If any new research book enters disabled/fresh-capital forward shadow testing, **`P4_80_20_basket_rv`** or **`P2_80_20_prod_rv`** (prepared in `outputs/ccfa_v3/shadow_config_disabled.json`, currently `enabled: false`) are the only credible candidates (`Net Sharpe >= 1.40`, `|Max DD| <= 12%`, `Sharpe_1_5x > 0`, `Positive Folds >= 75%`), though still at `~0.19–0.21` entries/week (not 2–3/week).
-9. **What data or implementation limitations remain?** (a) Retrospective 2024–2026 sample already observed during V1/V2; (b) Survivorship bias in the `118` US sector equities and `7` tankers due to missing point-in-time historical index constituents and delisted equities in `yfinance`; (c) Missing `2026-12-15` opens and 3 excluded tickers (`['AVB', 'EQR', 'EA']`); (d) Constant modelled borrow (`200 bps/yr` stocks, `50 bps/yr` ETFs) rather than historical locate quotes; (e) Single-pair top-1/bottom-1 cross-sectional spread concentration in the starter `S3–S7` definitions.
+| Book | Entries/week | Funded/week | Zero weeks | Weeks with 2–3 entries | Net Sharpe | 1.5× | Max DD | Positive folds | Verdict |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| S5_overnight_gap_delayed | 0.922 | 0.990 | 25.2% | 17.5% | -1.799 | -2.496 | -66.9% | 12.5% | REJECT |
+| S6_sector_etf_rv | 0.660 | 0.670 | 44.7% | 10.7% | -0.025 | -0.264 | -15.3% | 50.0% | REJECT |
+| V3_invvol_admitted | 0.515 | 0.961 | 55.3% | 6.8% | 0.747 | 0.488 | -6.0% | 75.0% | RESEARCH_DIVERSIFIER |
+| V3_nested_admitted | 0.515 | 0.961 | 55.3% | 6.8% | 0.545 | 0.278 | -7.4% | 87.5% | RESEARCH_DIVERSIFIER |
+| S7_vol_regime_etf | 0.388 | 0.466 | 68.9% | 6.8% | -0.335 | -0.557 | -12.3% | 25.0% | REJECT |
+| P6_70_30_mod_rv | 0.301 | 0.369 | 69.9% | 0.0% | 1.492 | 1.261 | -6.2% | 75.0% | SHADOW_LOW_FREQ |
+| P3_70_30_prod_rv | 0.214 | 0.282 | 78.6% | 0.0% | 1.472 | 1.275 | -8.3% | 62.5% | RESEARCH_DIVERSIFIER |
+| P4_80_20_basket_rv | 0.214 | 0.282 | 78.6% | 0.0% | 1.572 | 1.372 | -5.7% | 62.5% | RESEARCH_DIVERSIFIER |
+| P2_80_20_prod_rv | 0.214 | 0.282 | 78.6% | 0.0% | 1.520 | 1.349 | -9.1% | 62.5% | RESEARCH_DIVERSIFIER |
+| P5_70_30_basket_rv | 0.214 | 0.282 | 78.6% | 0.0% | 1.508 | 1.282 | -5.3% | 50.0% | RESEARCH_DIVERSIFIER |
+| P8_gross_norm_prod_rv | 0.214 | 0.282 | 78.6% | 0.0% | 1.070 | 0.805 | -12.8% | 50.0% | REJECT |
+| P7_invvol_prod_rv | 0.214 | 0.282 | 78.6% | 0.0% | 0.985 | 0.753 | -8.3% | 50.0% | RESEARCH_DIVERSIFIER |
+| S3_equity_reversal | 0.184 | 0.233 | 82.5% | 1.0% | -3.162 | -4.120 | -84.5% | 25.0% | REJECT |
+| V1_production | 0.146 | 0.146 | 85.4% | 0.0% | 1.541 | 1.414 | -10.8% | 62.5% | RESEARCH_DIVERSIFIER |
+| V22_nested_rv | 0.136 | 0.136 | 86.4% | 0.0% | 0.019 | -0.224 | -8.6% | 50.0% | REJECT |
+| S4_equity_momentum | 0.010 | 0.010 | 99.0% | 0.0% | -1.415 | -1.585 | -75.3% | 25.0% | REJECT |
+| V3_equal_budget_all7 | 0.010 | 2.631 | 99.0% | 0.0% | -2.564 | -3.430 | -42.4% | 12.5% | REJECT |
+
+
+## Replay scope
+
+The 103 weekly portfolio counts in PORTFOLIO_ENTRIES_BY_WEEK.csv were rebuilt from the e313a72 ledger. Totals, zero-week shares and shares of weeks with two or three entries reconcile for all 21 books. The original 489 evaluation sessions permit at most 244 flat-to-active entries (2.37 per week) because at least one flat session separates entries. Two per week would require 206 entries. The fastest recorded book had 95.
+
+Return statistics, sleeve counts and fold checks above are the archived estimates. The original run split returns into equal chunks. Rerun to apply actual 63-session boundaries, stricter sleeve deduplication and the new sector trial. Historical constituents, delistings and borrow availability remain limitations. No forward results are claimed.
+
+## Offline reproduction
+
+Run `python -m src.ccfa_v3.frequency` for the ledger check. Run `python scripts/run_ccfa_v3_research.py --cached-panel outputs/ccfa_v3/panel.csv` from the repository root to evaluate the full local panel in outputs/ccfa_v3/offline_research. The archived panel SHA256 is in DATA_MANIFEST.md.
+
+S8 is an exploratory standalone sector ETF trial. It uses trailing 1, 5 and 20-session relative ranks and 126 sessions of settled one-session forward returns. It holds two names per side at 25% each only when the estimated spread exceeds 1.5 times estimated round-trip fees plus borrow. Its decisions cannot change the seven-sleeve baseline. No weekly quota is imposed.

@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import numpy as np
+
 import pandas as pd
+
+from src.ccfa_v3.frequency import verdict
 
 from src.backtest.diagnostics import OverfittingDiagnostics
 from src.config import BacktestConfig
@@ -111,6 +114,7 @@ def count_funded_economic_openings(
         return openings.iloc[1:]
 
     opening_counts = pd.Series(0, index=held_port.index, dtype=int)
+    seen = set()
     for s_name, sw in sleeve_weights_map.items():
         sw_sub = (sw.iloc[eval_slice] if eval_slice is not None else sw).reindex(w_port.index).fillna(0.0)
         raw_scale = (sleeve_scale_map or {}).get(s_name, 1.0)
@@ -135,7 +139,12 @@ def count_funded_economic_openings(
             if len(nonzero_cols) == 0:
                 continue
             d_port_row = delta_port.loc[dt, nonzero_cols]
-            if ((d_port_row * row_s[nonzero_cols]) > 1e-10).any():
+            new = row_s[nonzero_cols]
+            # Reducing an opposite exposure alone does not fund a new position.
+            funded = (d_port_row * new > 1e-10) & (held_port.loc[dt, nonzero_cols] * new > 1e-10)
+            key = (dt, tuple(sorted((col, np.sign(new[col])) for col in nonzero_cols)))
+            if funded.any() and key not in seen:
+                seen.add(key)
                 opening_counts.loc[dt] += 1
 
     return opening_counts.iloc[1:]
@@ -317,14 +326,13 @@ def summarize_v3_strategy(
     kpi1_dist = weekly_distribution(path_1x["entry"])
     kpi2_dist = weekly_distribution(funded_openings)
 
-    # Outer fold Sharpe stability (split eval path into outer_blocks chunks of ~63 bars)
-    fold_srs = []
-    if n >= outer_blocks * 15:
-        for blk in np.array_split(np.arange(n), outer_blocks):
-            fold_srs.append(calc_sharpe(net.iloc[blk]))
-        pos_folds = float(np.mean(np.array(fold_srs) > 0.0))
-    else:
-        pos_folds = float("nan")
+    # Execution row zero corresponds to the first decision of block zero.
+    # Preserve the shorter final block instead of moving earlier boundaries.
+    fold_srs = [calc_sharpe(net.iloc[i * 63 : None if i == outer_blocks - 1 else (i + 1) * 63])
+                for i in range(outer_blocks) if i * 63 < n]
+    if n > outer_blocks * 63 + 1:  # last row can be liquidation only
+        raise ValueError("selection log does not cover evaluation path")
+    pos_folds = float(np.mean(np.array(fold_srs) > 0)) if fold_srs else float("nan")
 
     dsr_diag = OverfittingDiagnostics(BacktestConfig(frequency="B", periods_per_year=252))
     if net.std(ddof=1) > 1e-12:
@@ -343,8 +351,6 @@ def summarize_v3_strategy(
 
     expectancy = float(ledger["net_pnl"].mean()) if not ledger.empty else 0.0
 
-    passes_freq_kpi1 = 2.0 <= kpi1_dist["mean"] <= 3.0 or kpi1_dist["mean"] >= 2.0
-    passes_freq_kpi2 = 2.0 <= kpi2_dist["mean"] <= 3.0 or kpi2_dist["mean"] >= 2.0
     passes_perf = (
         sr_1x >= 1.40
         and abs(max_dd) <= 0.12
@@ -353,10 +359,8 @@ def summarize_v3_strategy(
         and sr_ex3 > 0.0
         and (np.isfinite(pos_folds) and pos_folds >= 0.75)
     )
-    if passes_perf and (passes_freq_kpi1 or passes_freq_kpi2):
-        rec = "SHADOW_TEST_TARGET_MET"
-    elif passes_perf:
-        rec = "SHADOW_LOW_FREQ"
+    if passes_perf:
+        rec = verdict(True, kpi1_dist["mean"])
     elif sr_1x > 0.5 and sr_15 > 0.0 and expectancy > 0.0 and abs(max_dd) <= 0.12:
         rec = "RESEARCH_DIVERSIFIER"
     else:

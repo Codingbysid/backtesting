@@ -214,3 +214,44 @@ def build_v3_portfolio_combinations(
         "V3_invvol_admitted": scales_invvol,
     }
     return portfolios, scale_maps, pd.DataFrame(admit_log)
+
+
+def sector_forecast(opens, closes, eligible, costs, borrow):
+    """One-session cross-sectional sector forecast with a round-trip hurdle.
+
+    Fit a pooled ridge model on the last 126 resolved sessions. At close t,
+    labels through decision t-2 are known. No use of t+1 opens in selection.
+    """
+    cols = [t for t in ETFS if t not in ("USO", "SPY") and t in closes]
+    out = closes * 0.0
+    out.loc[:, :] = 0.0
+    if len(cols) < 4:
+        return out
+    c, o = closes[cols], opens[cols]
+    ok = eligible[cols].eq(1) & c.gt(0) & o.gt(0)
+    features = []
+    for horizon in (1, 5, 20):
+        r = c.pct_change(horizon, fill_method=None).where(ok)
+        features.append(r.rank(axis=1, pct=True).sub(r.rank(axis=1, pct=True).mean(axis=1), axis=0))
+    x = np.stack(features, axis=2)
+    forward = (o.shift(-2) / o.shift(-1) - 1).where(ok)
+    y = forward.sub(forward.mean(axis=1), axis=0).to_numpy()
+    for t in range(147, len(c)):
+        train = slice(t - 127, t - 1)
+        valid = np.isfinite(x[train]).all(axis=2) & np.isfinite(y[train])
+        if (valid.sum(axis=1) >= 4).sum() < 100:
+            continue
+        a, b = x[train][valid], y[train][valid]
+        beta = np.linalg.solve(a.T @ a + 10 * np.eye(3), a.T @ b)
+        pred = pd.Series(x[t] @ beta, index=cols).dropna().sort_values()
+        if len(pred) < 4:
+            continue
+        w = pd.Series(0., index=cols)
+        w.loc[pred.index[:2]] = -.25
+        w.loc[pred.index[-2:]] = .25
+        # Full exit and entry plus a conservative three calendar days of borrow.
+        fees = 2 * w.abs().dot(costs.loc[c.index[t], cols])
+        carry = -w.clip(upper=0).dot(borrow.loc[c.index[t], cols]) * 3 / 365
+        if pred.dot(w.loc[pred.index]) > 1.5 * (fees + carry) / 10000:
+            out.loc[c.index[t], cols] = w
+    return out
