@@ -1,0 +1,10 @@
+{
+  "ohlcv": "7517942a30d79f4d1ed33911611b21e3a06fe245ff4f19ad12a6a737071a6ebf",
+  "form4": "934746fea4fa47f52a57f69b3e21ab16938c6f383a341363bb33a8dab68ba560",
+  "replay_max_abs_daily_gap": 1.734723475976807e-18,
+  "fresh_trades": 1443,
+  "archived_trades": 1443,
+  "same_count": true,
+  "entry_key_match": 1.0,
+  "engine_sharpe": 0.7361
+}
