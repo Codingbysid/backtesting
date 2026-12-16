@@ -23,8 +23,13 @@ from src.backtest.diagnostics import OverfittingDiagnostics
 from src.config import BacktestConfig
 from src.ccfa_strategy import CCFAStrategy
 from src.ccfa_v2.config import COST_BPS, TICKERS
-from src.ccfa_v2.diagnostics import summarize, walk_forward
-from src.ccfa_v2.execution import evaluate_strategy
+from src.ccfa_v2.diagnostics import (
+    horizon_book_returns,
+    nonoverlapping_events,
+    summarize,
+    walk_forward,
+)
+from src.ccfa_v2.execution import build_trade_ledger, evaluate_strategy
 from src.ccfa_v2.features import build_features
 from src.ccfa_v2.portfolio import combine_sleeves
 from src.ccfa_v2.sleeves import (
@@ -155,14 +160,25 @@ def horizon_return(opens: pd.DataFrame, horizon: int) -> pd.DataFrame:
     return opens.shift(-(1 + horizon)).div(opens.shift(-1)).sub(1.0)
 
 
-def _nonoverlapping(dates: pd.DatetimeIndex, horizon: int) -> pd.DatetimeIndex:
-    kept = []
-    last = None
-    for stamp in dates:
-        if last is None or (stamp - last).days >= horizon:
-            kept.append(stamp)
-            last = stamp
-    return pd.DatetimeIndex(kept)
+def _nonoverlapping(dates: pd.DatetimeIndex, horizon: int, sessions: pd.DatetimeIndex | None = None) -> pd.DatetimeIndex:
+    if sessions is None:
+        raise ValueError("Trading sessions index is required for non-overlapping event selection")
+    return nonoverlapping_events(dates, sessions, horizon)
+
+
+def evaluate_promotion_gates(stats: dict[str, float]) -> dict[str, bool]:
+    """Check every predeclared V2/V2.1 promotion criterion simultaneously."""
+    checks = {
+        "sharpe_net_ge_1_40": float(stats.get("sharpe_net", float("nan"))) >= 1.40,
+        "max_dd_le_12pct": float(stats.get("max_drawdown", float("nan"))) >= -0.12,
+        "positive_expectancy": float(stats.get("expectancy", float("nan"))) > 0.0,
+        "positive_sharpe_1_5x": float(stats.get("sharpe_1_5x", float("nan"))) > 0.0,
+        "positive_folds_ge_75pct": float(stats.get("positive_folds", float("nan"))) >= 0.75,
+        "positive_ex_best1": float(stats.get("expectancy_ex_best1", float("nan"))) > 0.0,
+        "positive_ex_best3": float(stats.get("expectancy_ex_best3", float("nan"))) > 0.0,
+    }
+    checks["passes_all"] = all(checks.values())
+    return checks
 
 
 def event_study(scores: pd.DataFrame, opens: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -170,10 +186,8 @@ def event_study(scores: pd.DataFrame, opens: pd.DataFrame) -> tuple[pd.DataFrame
     buoy_bin = pd.cut(scores["buoy_phys_z"], BINS, labels=BIN_LABELS)
     rows = []
     for horizon in (1, 2, 3, 5):
-        fwd = horizon_return(opens, horizon)
         for book, weights in BOOKS.items():
-            w = pd.Series(weights)
-            gross = fwd.mul(w, axis=1).sum(axis=1)
+            gross = horizon_book_returns(opens, weights, horizon)
             cost = _round_trip_cost(weights)
             net = gross - cost
             usable = net.dropna()
@@ -183,7 +197,9 @@ def event_study(scores: pd.DataFrame, opens: pd.DataFrame) -> tuple[pd.DataFrame
                     sample = usable.loc[idx].dropna()
                     if sample.empty:
                         continue
-                    independent = sample.loc[sample.index.intersection(_nonoverlapping(sample.index, horizon))]
+                    independent = sample.loc[
+                        sample.index.intersection(nonoverlapping_events(sample.index, opens.index, horizon))
+                    ]
                     rows.append({
                         "horizon": horizon,
                         "book": book,
@@ -199,7 +215,7 @@ def event_study(scores: pd.DataFrame, opens: pd.DataFrame) -> tuple[pd.DataFrame
                     })
     study = pd.DataFrame(rows)
     fade_cost = _round_trip_cost(BOOKS["fade_FRO_USO"])
-    gross = horizon_return(opens, 1).mul(pd.Series(BOOKS["fade_FRO_USO"]), axis=1).sum(axis=1)
+    gross = horizon_book_returns(opens, BOOKS["fade_FRO_USO"], 1)
     heat = pd.DataFrame({"net": gross - fade_cost, "news": news_bin, "buoy": buoy_bin}).dropna()
     table = heat.pivot_table(index="buoy", columns="news", values="net", aggfunc="mean", observed=True)
     counts = heat.pivot_table(index="buoy", columns="news", values="net", aggfunc="count", observed=True)
@@ -212,14 +228,31 @@ def event_study(scores: pd.DataFrame, opens: pd.DataFrame) -> tuple[pd.DataFrame
 
 def run_book(name: str, weights: pd.DataFrame, opens: pd.DataFrame, cost_multiplier: float = 1.0, cost_bps=None) -> tuple[dict, pd.DataFrame]:
     path = evaluate_strategy(weights, opens, cost_multiplier=cost_multiplier, cost_bps=cost_bps)
-    stats = summarize(path)
+    ledger = build_trade_ledger(weights, opens, path=path, cost_multiplier=cost_multiplier, cost_bps=cost_bps)
+    stats = summarize(path, ledger=ledger)
     stats["name"] = name
     stats["cost_multiplier"] = cost_multiplier
     return stats, path
 
 
-def main() -> None:
-    OUT.mkdir(parents=True, exist_ok=True)
+def admit_sleeves_on_training(
+    sleeve_variants: dict[str, pd.DataFrame],
+    train_opens: pd.DataFrame,
+    min_entries: int = 5,
+) -> list[str]:
+    """Admit sleeves using ONLY the training sample opens and weights."""
+    admitted = []
+    for name, weights in sleeve_variants.items():
+        early_w = weights.reindex(train_opens.index).fillna(0.0)
+        early_stats, _ = run_book(name, early_w, train_opens)
+        if early_stats["expectancy"] > 0 and early_stats["entries"] >= min_entries:
+            admitted.append(name)
+    return admitted
+
+
+def main(output_dir: Path | None = None) -> None:
+    out_dir = output_dir or OUT
+    out_dir.mkdir(parents=True, exist_ok=True)
     market, panel, stored_signals, stored_nav = load_inputs()
     opens = market.rename(columns={f"open_{t}": t for t in TICKERS})[list(TICKERS)]
     scores = paper_scores(panel, opens.index)
@@ -246,19 +279,20 @@ def main() -> None:
         variants["D_adaptive_65_hold1"], variants["sleeve_C_silent_1"],
     ])
 
-    # Sleeve admission for H uses only the first 60% of sessions.
+    # Sleeve admission for H uses only the first 60% of sessions, and H is evaluated ONLY on subsequent sessions.
     cut = int(len(opens) * 0.60)
-    admitted = []
-    for name in ("D_adaptive_65_hold1", "sleeve_B_friction", "sleeve_C_silent_1", "sleeve_D_normalization"):
-        early_opens = opens.iloc[:cut]
-        early_w = variants[name].reindex(early_opens.index).fillna(0.0)
-        early_stats, _ = run_book(name, early_w, early_opens)
-        if early_stats["expectancy"] > 0 and early_stats["entries"] >= 5:
-            admitted.append(name)
+    early_opens = opens.iloc[:cut]
+    oos_opens = opens.iloc[cut:]
+    candidate_pool = {
+        k: variants[k]
+        for k in ("D_adaptive_65_hold1", "sleeve_B_friction", "sleeve_C_silent_1", "sleeve_D_normalization")
+    }
+    admitted = admit_sleeves_on_training(candidate_pool, early_opens, min_entries=5)
     if admitted:
-        variants["H_admitted_on_first_60pct"] = combine_sleeves([variants[n] for n in admitted])
+        h_full = combine_sleeves([variants[n] for n in admitted])
     else:
-        variants["H_admitted_on_first_60pct"] = paper_w * 0.0
+        h_full = paper_w * 0.0
+    h_oos_weights = h_full.reindex(oos_opens.index).fillna(0.0)
 
     research_variants = {
         "research_default": {},
@@ -274,20 +308,40 @@ def main() -> None:
         stressed, _ = run_book(name, weights, opens, cost_multiplier=1.5)
         stats["sharpe_1_5x"] = stressed["sharpe_net"]
         stats["family"] = "v2_candidate"
-        trials.append(stats)
+        stats["eval_scope"] = "full_sample"
         paths[name] = path
         folds = walk_forward(path, embargo=2)
         if not folds.empty:
             stats["positive_folds"] = float((folds["sharpe_net"] > 0).mean())
-            folds.to_csv(OUT / f"folds_{name}.csv", index=False)
+            folds.to_csv(out_dir / f"folds_{name}.csv", index=False)
         else:
             stats["positive_folds"] = float("nan")
+        stats.update(evaluate_promotion_gates(stats))
+        trials.append(stats)
+
+    # Evaluate H strictly on the subsequent 40% out-of-sample period.
+    h_stats, h_path = run_book("H_admitted_on_first_60pct", h_oos_weights, oos_opens)
+    h_stressed, _ = run_book("H_admitted_on_first_60pct", h_oos_weights, oos_opens, cost_multiplier=1.5)
+    h_stats["sharpe_1_5x"] = h_stressed["sharpe_net"]
+    h_stats["family"] = "v2_candidate"
+    h_stats["eval_scope"] = "oos_last_40pct_only"
+    paths["H_admitted_on_first_60pct"] = h_path
+    h_folds = walk_forward(h_path, n_folds=2, embargo=2)
+    if not h_folds.empty:
+        h_stats["positive_folds"] = float((h_folds["sharpe_net"] > 0).mean())
+        h_folds.to_csv(out_dir / "folds_H_admitted_on_first_60pct.csv", index=False)
+    else:
+        h_stats["positive_folds"] = float("nan")
+    h_stats.update(evaluate_promotion_gates(h_stats))
+    trials.append(h_stats)
+
     for name, overrides in research_variants.items():
         weights = research_weights(panel, opens.index, **overrides)
         stats, path = run_book(name, weights, opens)
         uniform, _ = run_book(name, weights, opens, cost_bps={t: 10.0 for t in TICKERS})
         stats["sharpe_uniform_10bps"] = uniform["sharpe_net"]
         stats["family"] = "research_rule_decomposition"
+        stats["eval_scope"] = "full_sample"
         stats["sharpe_1_5x"] = float("nan")
         stats["positive_folds"] = float("nan")
         trials.append(stats)
@@ -298,24 +352,23 @@ def main() -> None:
     paper_10, _ = run_book("paper_rules_10bps", paper_w, opens, cost_bps={t: 10.0 for t in TICKERS})
 
     study, heatmap = event_study(scores, opens)
-    study.to_csv(OUT / "event_study.csv", index=False)
-    heatmap.to_csv(OUT / "fade_heatmap_h1.csv")
+    study.to_csv(out_dir / "event_study.csv", index=False)
+    heatmap.to_csv(out_dir / "fade_heatmap_h1.csv")
 
     trial_df = pd.DataFrame(trials)
-    trial_df.to_csv(OUT / "research_trials.csv", index=False)
+    trial_df.to_csv(out_dir / "research_trials.csv", index=False)
     keep_cols = [
         "name", "sharpe_net", "sharpe_gross", "cagr", "max_drawdown", "entries_per_week",
         "annual_turnover", "annual_cost", "expectancy", "positive_folds", "sharpe_1_5x",
     ]
     comparison = trial_df[keep_cols].copy()
-    comparison.to_csv(OUT / "STRATEGY_COMPARISON.csv", index=False)
+    comparison.to_csv(out_dir / "STRATEGY_COMPARISON.csv", index=False)
 
     # Random-timing control for the sleeve the review asked about first.
     silent = paths["sleeve_C_silent_1"]
     rng = np.random.default_rng(11)
     entries = int(silent["entry_from_flat"].sum())
     random_sharpes = []
-    base_w = variants["sleeve_C_silent_1"]
     hold_len = 1
     for _ in range(200):
         draw = pd.Series(False, index=opens.index)
@@ -345,6 +398,7 @@ def main() -> None:
     )
 
     _write_reports(
+        out_dir=out_dir,
         audit=audit,
         stored_nav=stored_nav,
         scores=scores,
@@ -360,7 +414,7 @@ def main() -> None:
         paths=paths,
         opens=opens,
     )
-    print(f"Wrote reports to {OUT}")
+    print(f"Wrote reports to {out_dir}")
 
 
 def _fmt(frame: pd.DataFrame, cols: list[str]) -> str:
@@ -373,6 +427,7 @@ def _fmt(frame: pd.DataFrame, cols: list[str]) -> str:
 
 
 def _write_reports(**kw) -> None:
+    out_dir = kw["out_dir"]
     audit = kw["audit"]
     paper_stats = kw["paper_stats"]
     trial_df = kw["trial_df"]
@@ -400,15 +455,15 @@ def _write_reports(**kw) -> None:
     lines.append("")
     lines.append(f"Paper rules at a flat 10 bps, same countdown, Sharpe {kw['paper_10']['sharpe_net']:.2f}. Paper rules at 25/5 bps, Sharpe {paper_stats['sharpe_net']:.2f}. The published 1.63 is the research backtest, not this countdown, so the gap is not a pure cost gap.")
     lines.append("")
-    (OUT / "BASELINE_AUDIT.md").write_text("\n".join(lines) + "\n")
+    (out_dir / "BASELINE_AUDIT.md").write_text("\n".join(lines) + "\n")
 
     fade = study[(study.book == "fade_FRO_USO") & (study.axis == "news") & (study.horizon == 1)]
     silent_bins = study[(study.book == "friction_FRO_STNG") & (study.axis == "buoy") & (study.horizon == 1)]
     event = ["# Signal event study", "", "Forward return is open[t+1+h] / open[t+1] - 1. Net subtracts one full round trip at 25/25/5 bps. Cells in the heatmap need at least 15 overlapping days.", "", "Headline fade, 1 session, by news bin:", "", "```", _fmt(fade, ["bin", "n", "n_independent", "mean_gross", "mean_net", "hit_rate"]), "```", "", "Long both tankers, 1 session, by buoy bin:", "", "```", _fmt(silent_bins, ["bin", "n", "n_independent", "mean_gross", "mean_net", "hit_rate"]), "```", "", "Fade heatmap (mean net, 1 session) is `fade_heatmap_h1.csv`. The full grid is `event_study.csv`.", ""]
-    (OUT / "SIGNAL_EVENT_STUDY.md").write_text("\n".join(event) + "\n")
+    (out_dir / "SIGNAL_EVENT_STUDY.md").write_text("\n".join(event) + "\n")
 
     adaptive = trial_df[trial_df["name"].isin(["A_production_hold5", "D_adaptive_65_hold1", "E_adaptive_55_hold1"])]
-    (OUT / "ADAPTIVE_GATES_REPORT.md").write_text(
+    (out_dir / "ADAPTIVE_GATES_REPORT.md").write_text(
         "\n".join([
             "# Adaptive gates",
             "",
@@ -421,7 +476,7 @@ def _write_reports(**kw) -> None:
         ])
     )
     sleeves = trial_df[trial_df["name"].str.startswith("sleeve_") | trial_df["name"].isin(["F_fade_plus_friction", "G_fade_plus_silent", "H_admitted_on_first_60pct"])]
-    (OUT / "SLEEVE_ATTRIBUTION.md").write_text(
+    (out_dir / "SLEEVE_ATTRIBUTION.md").write_text(
         "\n".join([
             "# Sleeve attribution",
             "",
@@ -437,7 +492,7 @@ def _write_reports(**kw) -> None:
             "",
         ])
     )
-    (OUT / "WALK_FORWARD_RESULTS.md").write_text(
+    (out_dir / "WALK_FORWARD_RESULTS.md").write_text(
         "\n".join([
             "# Walk-forward",
             "",
@@ -450,7 +505,7 @@ def _write_reports(**kw) -> None:
         ])
     )
     cost_rows = trial_df[trial_df["family"] == "v2_candidate"][["name", "sharpe_net", "sharpe_1_5x", "annual_cost", "expectancy"]]
-    (OUT / "COST_SENSITIVITY.md").write_text(
+    (out_dir / "COST_SENSITIVITY.md").write_text(
         "\n".join([
             "# Cost sensitivity",
             "",
@@ -475,7 +530,7 @@ def _write_reports(**kw) -> None:
     else:
         decision = "RESEARCH FURTHER" if best["expectancy"] > 0 else "REJECT"
         why = "No candidate is both frequent and as strong as the current book after costs."
-    (OUT / "V2_RECOMMENDATION.md").write_text(
+    (out_dir / "V2_RECOMMENDATION.md").write_text(
         "\n".join([
             "# V2 recommendation",
             "",
@@ -491,14 +546,14 @@ def _write_reports(**kw) -> None:
             "",
         ])
     )
-    _write_dashboard(kw["paths"], kw["opens"])
+    _write_dashboard(out_dir, kw["paths"], kw["opens"])
 
 
-def _write_dashboard(paths: dict, opens: pd.DataFrame) -> None:
+def _write_dashboard(out_dir: Path, paths: dict, opens: pd.DataFrame) -> None:
     try:
         import plotly.graph_objects as go
     except ImportError:
-        (OUT / "dashboard.html").write_text("<p>Plotly is not installed.</p>")
+        (out_dir / "dashboard.html").write_text("<p>Plotly is not installed.</p>")
         return
     fig = go.Figure()
     for name in ("A_production_hold5", "D_adaptive_65_hold1", "sleeve_C_silent_1", "G_fade_plus_silent"):
@@ -516,7 +571,7 @@ def _write_dashboard(paths: dict, opens: pd.DataFrame) -> None:
         yaxis_title="Equity (start = 1)",
         template="plotly_white",
     )
-    fig.write_html(OUT / "dashboard.html", include_plotlyjs="cdn")
+    fig.write_html(out_dir / "dashboard.html", include_plotlyjs="cdn")
 
 
 if __name__ == "__main__":
