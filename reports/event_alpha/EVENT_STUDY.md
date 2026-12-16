@@ -4,7 +4,7 @@ Tested **16** pre-registered combinations without tuning on the frozen `2025-202
 
 | trial_id          | family             | params            |   dev_trades |   dev_sharpe |   dev_expect_bps |   full_trades |   full_trades_wk |   full_sharpe |   full_cagr_pct |   full_max_dd_pct |
 |:------------------|:-------------------|:------------------|-------------:|-------------:|-----------------:|--------------:|-----------------:|--------------:|----------------:|------------------:|
-| S1_form4_ins2_h10 | S1_form4_cluster   | min_ins=2,hold=10 |          159 |       0.1467 |            53.53 |           179 |            0.325 |        0.1856 |            0.93 |            -17.54 |
+| S1_form4_ins2_h10 | S1_form4_cluster   | min_ins=2,hold=10 |          159 |       0.1467 |            53.52 |           179 |            0.325 |        0.1856 |            0.93 |            -17.54 |
 | S1_form4_ins2_h20 | S1_form4_cluster   | min_ins=2,hold=20 |          148 |       0.4249 |           257.24 |           168 |            0.305 |        0.4082 |            3.06 |            -19.28 |
 | S1_form4_ins3_h10 | S1_form4_cluster   | min_ins=3,hold=10 |           59 |       0.1466 |            61.66 |            70 |            0.127 |        0.1631 |            0.35 |             -3.97 |
 | S1_form4_ins3_h20 | S1_form4_cluster   | min_ins=3,hold=20 |           55 |       0.4949 |           365.36 |            66 |            0.12  |        0.4722 |            1.67 |             -6.55 |
