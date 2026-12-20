@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Event Alpha V7 dashboard</title>
+  <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
+  <style>
+    body { font-family: sans-serif; margin: 24px; color: #1b1b1b; }
+    table { border-collapse: collapse; margin: 16px 0 28px; }
+    th, td { border-bottom: 1px solid #ddd; padding: 6px 10px; text-align: right; }
+    th:first-child, td:first-child { text-align: left; }
+    .note { color: #444; max-width: 880px; }
+  </style>
+</head>
+<body>
+  <h1>Event Alpha V7 candidate dashboard</h1>
+  <p class="note">Retrospective net paths, 2016-01-04 through 2026-12-14. V7_D and V7_F curves below are the runner paths before combination-mix costs. Decision Sharpe for V7_D is 1.314 after those costs. No book meets the frozen gates.</p>
+  <table>
+    <thead><tr><th>Book</th><th>Sharpe</th><th>CAGR</th><th>Max DD</th><th>Corr vs V7_0</th></tr></thead>
+    <tbody>
+      <tr><td>V7_0</td><td>1.078</td><td>9.74%</td><td>-13.06%</td><td>1.000</td></tr>
+      <tr><td>V7_A</td><td>1.009</td><td>5.09%</td><td>-7.96%</td><td>0.868</td></tr>
+      <tr><td>V7_B</td><td>1.036</td><td>9.32%</td><td>-13.24%</td><td>0.995</td></tr>
+      <tr><td>V7_C</td><td>0.793</td><td>5.64%</td><td>-11.45%</td><td>0.007</td></tr>
+      <tr><td>V7_D costed</td><td>1.314</td><td>7.10%</td><td>-6.59%</td><td>0.681</td></tr>
+      <tr><td>V7_E</td><td>-1.608</td><td>-4.94%</td><td>-43.38%</td><td>0.066</td></tr>
+      <tr><td>V7_F costed</td><td>-0.491</td><td>-1.74%</td><td>-23.04%</td><td>0.712</td></tr>
+    </tbody>
+  </table>
+  <div id="equity"></div>
+  <div id="drawdown"></div>
+  <script>
+    const books = ["V7_0", "V7_C", "V7_D", "V7_E"];
+    fetch("../../outputs/event_v7/run_001/daily.csv").then(r => r.text()).then(text => {
+      const lines = text.trim().split(/\n/);
+      const header = lines[0].split(",");
+      const dates = [];
+      const series = Object.fromEntries(books.map(b => [b, []]));
+      for (const line of lines.slice(1)) {
+        const cols = line.split(",");
+        dates.push(cols[0]);
+        for (const b of books) series[b].push(Number(cols[header.indexOf(b)]));
+      }
+      const equity = books.map(b => {
+        let nav = 1;
+        return {x: dates, y: series[b].map(v => nav *= (1 + v)), name: b, type: "scatter", mode: "lines"};
+      });
+      Plotly.newPlot("equity", equity, {title: "Growth of 1, runner net returns", yaxis: {title: "NAV"}, xaxis: {title: "Date"}});
+      const dd = books.map(b => {
+        let nav = 1, peak = 1;
+        return {x: dates, y: series[b].map(v => { nav *= (1 + v); peak = Math.max(peak, nav); return nav / peak - 1; }), name: b, type: "scatter", mode: "lines"};
+      });
+      Plotly.newPlot("drawdown", dd, {title: "Drawdown from running peak", yaxis: {title: "Drawdown", tickformat: ".0%"}, xaxis: {title: "Date"}});
+    }).catch(() => {
+      document.getElementById("equity").textContent = "Open this file next to the local outputs/event_v7/run_001/daily.csv path, or read the comparison table above.";
+    });
+  </script>
+</body>
+</html>
