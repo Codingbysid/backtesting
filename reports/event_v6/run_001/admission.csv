@@ -1,0 +1,8 @@
+unaligned,late_or_missing_ticker,funded,skipped_duplicate,rejected_capacity,skipped_bad_open,multi_sleeve_entry_days,book,candidates
+0,7,1168,0,1680,0,263,A_V5A,2855
+0,7,1043,0,792,0,146,anchor,1842
+0,7,1037,0,803,0,149,B_refresh_gap,1847
+0,7,1175,0,1673,0,263,C_percentile,2855
+0,7,1022,0,2178,0,387,D_S1_only_expansion,3207
+0,7,1142,0,1404,0,247,E_sector,2553
+0,7,1133,0,1304,0,234,F_sector_vol,2444

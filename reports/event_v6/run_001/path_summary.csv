@@ -1,0 +1,8 @@
+book,drought,overlaps,rolls,final_exits,years_ge_10,years_ge_15,n_complete_years
+A_V5A,3,1,18,11,5,3,10
+anchor,7,2,20,12,6,4,10
+B_refresh_gap,7,0,21,11,6,4,10
+C_percentile,3,0,15,11,5,3,10
+D_S1_only_expansion,3,1,17,11,5,2,10
+E_sector,3,1,20,11,6,2,10
+F_sector_vol,3,1,19,11,6,3,10

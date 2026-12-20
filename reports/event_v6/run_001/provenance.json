@@ -1,0 +1,44 @@
+{
+  "git_revision": "56905841e31d010778ff8e441b12ceddfe768cae",
+  "branch": "research/event-alpha-v6-selection",
+  "base_expected": "56905841e31d010778ff8e441b12ceddfe768cae",
+  "inputs": {
+    "outputs/event_alpha/ohlcv_2016_2026.parquet": {
+      "sha256": "7517942a30d79f4d1ed33911611b21e3a06fe245ff4f19ad12a6a737071a6ebf",
+      "bytes": 15299683
+    },
+    "outputs/event_alpha/sec_form4_purchases_2016_2026.parquet": {
+      "sha256": "934746fea4fa47f52a57f69b3e21ab16938c6f383a341363bb33a8dab68ba560",
+      "bytes": 205883
+    },
+    "outputs/event_alpha_v5/universe_sp500.csv": {
+      "sha256": "89bc4ee4de4e2c5794f7face23e2e3818a3ec9ecfae02d5ed9aaa5485f238de5",
+      "bytes": 25870
+    },
+    "outputs/event_alpha_v5/ohlcv_sp500_2016_2026.parquet": {
+      "sha256": "93e5ca9649f2727cf3f1d5ba816bef04d16fe105256a0b248052229323b91cf7",
+      "bytes": 56709406
+    },
+    "outputs/event_alpha_v5/sec_form4_purchases.parquet": {
+      "sha256": "d76efe605f46c35ab51ae8d69d035b761f42bf50ca9facbd2b9cb6a2642750d1",
+      "bytes": 773700
+    },
+    "outputs/event_alpha_v5/earnings_8k.parquet": {
+      "sha256": "1496a271624b2418c914b35e4a6fd070dccc0bd1857d2bd0ef53c889f1287d28",
+      "bytes": 884437
+    }
+  },
+  "code": {
+    "event_v6/run.py": "0bb92581e44c0524c8d1508d662f61a6e470840fc46c2fc2623545379f8e0f75",
+    "event_v6/test_run.py": "3a6016ff46c636de1016a5bc24aa5fdd9d3487904d50ba0b28cd8797c40a38b2",
+    "event_v6/Cursor_V6.md": "46fc0bec9a156c54f789cff056e515c6634418a6c50bf0c8915eb279f2cf97d2",
+    "scripts/event_alpha/run_v5_alpha.py": "8fadddebc20e808f93755747780c6a0f79a7aefae456164cb44ba70c7c969237",
+    "src/event_alpha/portfolio.py": "ba2a79a81e103e1d994282b6dd8f28f15a703dd90928a6934c81eb85f22ca9e2",
+    "src/event_alpha/risk.py": "6792d85ffd9807fd6c6707c42d6e400c3babf4500ab4db5e54c2d887a7bc2c83",
+    "src/event_alpha_v5/signals.py": "830a4398d871ce13cbae341307b1d96e1f5595c06dc716499d1f6cc55eb6e350",
+    "src/event_alpha_v5/sec.py": "dd0a285f891c473be4c8a72ca396565ad781606036802d97ee8e35399fb4829a",
+    "src/event_alpha_v5/data.py": "a4a7c49f64c83ad14f260006e689c529ff864d049813d7e8d71f42066b92e0e4"
+  },
+  "calendar_fix": "event_v6/run.py aligned to the V5_A 121-name session calendar before any strategy result",
+  "rerun_note": "First run_001 attempt stopped on D float32 reconstruction. No comparison table was written. Reconstruction now casts opens to float64 to match replay. Incomplete outputs removed before the rerun."
+}
