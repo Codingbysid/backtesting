@@ -1,0 +1,40 @@
+concept,statement_type,unit,priority,xbrl_tag,fact_rows_observed,economic_notes
+net_income,flow,USD,1,NetIncomeLoss,24349,Consolidated net income attributable to common/parent; excludes comprehensive income.
+net_income,flow,USD,2,ProfitLoss,16812,Consolidated net income attributable to common/parent; excludes comprehensive income.
+net_income,flow,USD,3,NetIncomeLossAvailableToCommonStockholdersBasic,10920,Consolidated net income attributable to common/parent; excludes comprehensive income.
+operating_cash_flow,flow,USD,1,NetCashProvidedByUsedInOperatingActivities,13288,Cash flow from operating activities (GAAP direct/indirect).
+operating_cash_flow,flow,USD,2,NetCashProvidedByUsedInOperatingActivitiesContinuingOperations,3046,Cash flow from operating activities (GAAP direct/indirect).
+revenue,flow,USD,1,RevenueFromContractWithCustomerExcludingAssessedTax,7356,Operating top-line revenue; ASC 606 tags prioritized post-2018 with pre-2018 SalesRevenueNet continuity. Bank net interest income excluded.
+revenue,flow,USD,2,RevenueFromContractWithCustomerIncludingAssessedTax,1174,Operating top-line revenue; ASC 606 tags prioritized post-2018 with pre-2018 SalesRevenueNet continuity. Bank net interest income excluded.
+revenue,flow,USD,3,Revenues,15127,Operating top-line revenue; ASC 606 tags prioritized post-2018 with pre-2018 SalesRevenueNet continuity. Bank net interest income excluded.
+revenue,flow,USD,4,SalesRevenueNet,5249,Operating top-line revenue; ASC 606 tags prioritized post-2018 with pre-2018 SalesRevenueNet continuity. Bank net interest income excluded.
+revenue,flow,USD,5,SalesRevenueGoodsNet,2277,Operating top-line revenue; ASC 606 tags prioritized post-2018 with pre-2018 SalesRevenueNet continuity. Bank net interest income excluded.
+revenue,flow,USD,6,SalesRevenueServicesNet,1435,Operating top-line revenue; ASC 606 tags prioritized post-2018 with pre-2018 SalesRevenueNet continuity. Bank net interest income excluded.
+revenue,flow,USD,7,RegulatedAndUnregulatedOperatingRevenue,797,Operating top-line revenue; ASC 606 tags prioritized post-2018 with pre-2018 SalesRevenueNet continuity. Bank net interest income excluded.
+revenue,flow,USD,8,OilAndGasRevenue,87,Operating top-line revenue; ASC 606 tags prioritized post-2018 with pre-2018 SalesRevenueNet continuity. Bank net interest income excluded.
+revenue,flow,USD,9,ElectricUtilityRevenue,234,Operating top-line revenue; ASC 606 tags prioritized post-2018 with pre-2018 SalesRevenueNet continuity. Bank net interest income excluded.
+operating_income,flow,USD,1,OperatingIncomeLoss,18437,Operating income before interest and taxes; not substituted with EBITDA or net income.
+total_assets,balance,USD,1,Assets,14734,Point-in-time total consolidated assets.
+current_assets,balance,USD,1,AssetsCurrent,11207,Point-in-time total current assets (typically absent for banks).
+current_liabilities,balance,USD,1,LiabilitiesCurrent,11211,Point-in-time total current liabilities (typically absent for banks).
+cash_equivalents,balance,USD,1,CashAndCashEquivalentsAtCarryingValue,18290,Unrestricted cash and equivalents prioritized over restricted-cash inclusive tag.
+cash_equivalents,balance,USD,2,CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents,13884,Unrestricted cash and equivalents prioritized over restricted-cash inclusive tag.
+accounts_receivable,balance,USD,1,AccountsReceivableNetCurrent,8509,Net current trade receivables; bank loans are NOT mapped as operating receivables for S12.
+accounts_receivable,balance,USD,2,ReceivablesNetCurrent,1999,Net current trade receivables; bank loans are NOT mapped as operating receivables for S12.
+accounts_receivable,balance,USD,3,AccountsNotesAndLoansReceivableNetCurrent,567,Net current trade receivables; bank loans are NOT mapped as operating receivables for S12.
+inventory,balance,USD,1,InventoryNet,8244,Net carrying inventory; missing inventory is kept NaN and NEVER filled with zero.
+inventory,balance,USD,2,InventoryFinishedGoodsNetOfReserves,3275,Net carrying inventory; missing inventory is kept NaN and NEVER filled with zero.
+inventory,balance,USD,3,Inventories,0,Net carrying inventory; missing inventory is kept NaN and NEVER filled with zero.
+accounts_payable,balance,USD,1,AccountsPayableCurrent,8734,Current trade accounts payable.
+accounts_payable,balance,USD,2,AccountsPayableAndAccruedLiabilitiesCurrent,1857,Current trade accounts payable.
+short_term_debt,balance,USD,1,ShortTermBorrowings,4651,Short-term borrowings / current debt maturities.
+short_term_debt,balance,USD,2,DebtCurrent,3423,Short-term borrowings / current debt maturities.
+short_term_debt,balance,USD,3,LongTermDebtCurrent,4547,Short-term borrowings / current debt maturities.
+short_term_debt,balance,USD,4,CommercialPaper,2197,Short-term borrowings / current debt maturities.
+long_term_debt,balance,USD,1,LongTermDebtNoncurrent,6645,Long-term debt obligations.
+long_term_debt,balance,USD,2,LongTermDebt,5328,Long-term debt obligations.
+long_term_debt,balance,USD,3,LongTermDebtAndCapitalLeaseObligations,4067,Long-term debt obligations.
+capex,flow,USD,1,PaymentsToAcquirePropertyPlantAndEquipment,9746,Cash capital expenditures on PP&E / productive assets.
+capex,flow,USD,2,PaymentsToAcquireProductiveAssets,3712,Cash capital expenditures on PP&E / productive assets.
+shareholders_equity,balance,USD,1,StockholdersEquity,15592,Total stockholders' equity attributable to parent prioritized.
+shareholders_equity,balance,USD,2,StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest,20014,Total stockholders' equity attributable to parent prioritized.
