@@ -1,0 +1,4 @@
+sleeve,horizon,v10_orig_excess_bps,v10_orig_p_value,v101_status,evaluated_events,no_match,right_censored,missing_observed,missing_control_cells,missing_control_fraction,avg_pool_size,est_self_matches_prevented_per_draw,observed_mean_bps,control_mean_bps,v101_mean_excess_bps,control_tail_fraction,clu_ci_low_bps,clu_ci_high_bps,blk_ci_low_bps,blk_ci_high_bps,bound_low_bps,bound_high_bps
+S10,60,-3.49,0.544,COMPLETE_CASE_DIAGNOSTIC,1019,0,23,0,0,0.0,4.96,171.0,334.35,328.72,5.62,0.4331,-81.71,92.96,-70.94,88.75,5.62,5.62
+S11,40,-17.78,0.676,COMPLETE_CASE_DIAGNOSTIC,402,0,9,0,0,0.0,4.91,68.0,167.23,175.3,-8.07,0.5768,-113.21,97.07,-86.7,72.67,-8.07,-8.07
+S12,40,22.25,0.296,COMPLETE_CASE_DIAGNOSTIC,183,0,8,0,0,0.0,5.0,30.5,197.41,176.08,21.33,0.3154,-97.86,140.51,-83.25,118.12,21.33,21.33
