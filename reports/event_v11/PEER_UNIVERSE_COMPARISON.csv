@@ -1,0 +1,3 @@
+variant,peer_issuers_total,sleeve,status,n_events,n_study_obs,excluded_min_peers,excluded_missing_raw,excluded_liq_or_stale,unique_issuers,median_peer_count
+U0_peers (V11_0),121,S12_working_capital,AVAILABLE,189,694,2223,1371,60,32,
+U3_peers (V11_1),224,S12_working_capital,AVAILABLE,571,2541,379,1368,60,68,15.0
