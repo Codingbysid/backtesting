@@ -1,0 +1,22 @@
+metric,V12,V12.1
+Documents attempted,120,120
+Verified exhibits,86,86
+Parsed documents,86,86
+Guidance candidates,281,12272
+High-confidence predictions,23,5
+Ambiguous predictions,258,12012
+Missing revenue units,144,77
+Mixed accounting basis,68,0
+Unresolved fiscal periods,24,11967
+Duplicate disclosures,7,0
+Annual revenue guidance records,UNMEASURED,48
+Annual EPS guidance records,UNMEASURED,19
+Comparable revenue revisions,0,0
+Comparable EPS revisions,1,0
+Joint upward revisions,0,0
+Unique issuers,15,15
+Independent labels,0,0
+Accepted validation predictions,UNMEASURED,0
+Measured precision,UNMEASURED,UNMEASURED
+Complete-record accuracy,UNMEASURED,UNMEASURED
+Document-level recall,UNMEASURED,UNMEASURED
