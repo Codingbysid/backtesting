@@ -1,0 +1,31 @@
+Metric,V12,V12.1,V12.2
+Attempted documents,120,120,120
+Verified exhibits,86,86,86
+Numeric cells inspected,UNMEASURED,UNMEASURED,56690
+Prospective guidance regions,UNMEASURED,UNMEASURED,362
+Guidance candidates,281,12272,251
+Candidates per exhibit,3.27,142.7,2.92
+High-confidence forecasts,23,5,4
+Accepted annual forecasts,UNMEASURED,0,4
+Accepted quarterly forecasts,UNMEASURED,UNMEASURED,0
+Reconciliation-only records,UNMEASURED,255,15
+Ambiguous guidance,258,12012,133
+Historical records rejected,UNMEASURED,UNMEASURED,0
+Duplicate records rejected,7,0,93
+Missing revenue units,144,77,3
+Unresolved fiscal periods,24,11967,174
+Explicit fiscal endpoints,UNMEASURED,UNMEASURED,77
+Inferred fiscal endpoints,UNMEASURED,UNMEASURED,0
+Annual revenue forecasts,UNMEASURED,48,4
+Annual diluted EPS forecasts,UNMEASURED,19,0
+Comparable annual revisions,1,0,0
+S13 upward revisions,UNMEASURED,0,0
+S14 upward revisions,UNMEASURED,0,0
+S15 joint upward revisions,0,0,0
+Distinct issuers,15,15,11
+Accepted validation predictions,UNMEASURED,0,0
+Independent human reviews,0,0,0
+Measured precision,UNMEASURED,UNMEASURED,UNMEASURED
+Complete-record accuracy,UNMEASURED,UNMEASURED,UNMEASURED
+Document-level recall,UNMEASURED,UNMEASURED,UNMEASURED
+Additional estimated documents required,UNMEASURED,UNMEASURED,UNMEASURED
