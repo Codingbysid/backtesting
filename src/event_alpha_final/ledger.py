@@ -167,7 +167,46 @@ CREATE TABLE IF NOT EXISTS risk_state (
     drawdown REAL NOT NULL,
     alerts_json TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS cash_intervals (
+    interval_id TEXT PRIMARY KEY,
+    start_session TEXT NOT NULL,
+    end_session TEXT NOT NULL,
+    opening_cash REAL NOT NULL,
+    known_annual_rate REAL NOT NULL,
+    rate_known_at TEXT NOT NULL,
+    interest REAL NOT NULL,
+    recorded_utc TEXT NOT NULL,
+    UNIQUE(start_session, end_session)
+);
 """
+
+
+def migrate(connection):
+    cols = {row[1] for row in connection.execute("PRAGMA table_info(positions)").fetchall()}
+    if "average_cost" not in cols:
+        connection.execute("ALTER TABLE positions ADD COLUMN average_cost REAL")
+    fill_cols = {row[1] for row in connection.execute("PRAGMA table_info(fills)").fetchall()}
+    if "reason" not in fill_cols:
+        connection.execute("ALTER TABLE fills ADD COLUMN reason TEXT")
+    order_cols = {row[1] for row in connection.execute("PRAGMA table_info(orders)").fetchall()}
+    if "reason" not in order_cols:
+        connection.execute("ALTER TABLE orders ADD COLUMN reason TEXT")
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS cash_intervals (
+            interval_id TEXT PRIMARY KEY,
+            start_session TEXT NOT NULL,
+            end_session TEXT NOT NULL,
+            opening_cash REAL NOT NULL,
+            known_annual_rate REAL NOT NULL,
+            rate_known_at TEXT NOT NULL,
+            interest REAL NOT NULL,
+            recorded_utc TEXT NOT NULL,
+            UNIQUE(start_session, end_session)
+        )
+        """
+    )
 
 
 def deterministic_id(*parts):
@@ -184,6 +223,7 @@ def connect_database(path):
     connection.execute("PRAGMA journal_mode = WAL")
     connection.execute("PRAGMA synchronous = FULL")
     connection.executescript(SCHEMA)
+    migrate(connection)
     return connection
 
 
