@@ -73,17 +73,31 @@ def classify_prior(previous, current_rows):
             return "UNRESOLVED_MATCH", matches.iloc[0], "ambiguous cross-version matches"
 
     row = matches.iloc[0]
+    reason = _text(row.get("ambiguity_reason"))
+    field_checks = [
+        ("LOST_CURRENCY", _text(row.get("currency")) != _text(previous.get("currency"))),
+        ("LOST_UNITS", _text(row.get("unit")) != _text(previous.get("unit"))),
+        ("LOST_FISCAL_PERIOD", _text(row.get("period_end")) != _text(previous.get("period_end")) or _text(row.get("fiscal_year")) != _text(previous.get("fiscal_year"))),
+        ("LOST_ACCOUNTING_BASIS", _text(row.get("accounting_basis")) != _text(previous.get("accounting_basis"))),
+        ("LOST_SCOPE", _text(row.get("reporting_scope")) != _text(previous.get("reporting_scope"))),
+    ]
+    if row.get("classification") == "REJECTED_CONFLICT":
+        return "CONFLICTING_EVIDENCE", row, reason
+    if row.get("classification") == "REJECTED_DUPLICATE":
+        return "LOST_DEDUPLICATION", row, reason
+    for label, hit in field_checks:
+        if hit and row.get("classification") != "ACCEPTED_ANNUAL_FORECAST":
+            return label, row, reason
     if row.get("classification") == "ACCEPTED_ANNUAL_FORECAST":
+        for label, hit in field_checks:
+            if hit:
+                return label, row, reason or label
+        if _text(row.get("per_share_basis")) != _text(previous.get("per_share_basis")):
+            return "UNRESOLVED_MATCH", row, "per-share basis differs"
         prior_loc = _text(previous.get("source_locator"))
         current_loc = _text(row.get("source_locator"))
         status = "RETAINED" if prior_loc and prior_loc == current_loc else "RECOVERED_DIFFERENT_LOCATION"
         return status, row, ""
-    if row.get("classification") == "REJECTED_CONFLICT":
-        return "CONFLICTING_EVIDENCE", row, _text(row.get("ambiguity_reason"))
-    if row.get("classification") == "REJECTED_DUPLICATE":
-        return "LOST_DEDUPLICATION", row, _text(row.get("ambiguity_reason"))
-
-    reason = _text(row.get("ambiguity_reason"))
     checks = [
         ("LOST_CURRENCY", "CURRENCY" in reason or _text(row.get("currency")) in {"", "UNRESOLVED"}),
         ("LOST_UNITS", "UNIT" in reason),
@@ -95,12 +109,6 @@ def classify_prior(previous, current_rows):
     for label, hit in checks:
         if hit:
             return label, row, reason
-    if _text(row.get("currency")) != _text(previous.get("currency")):
-        return "LOST_CURRENCY", row, reason
-    if _text(row.get("period_end")) != _text(previous.get("period_end")):
-        return "LOST_FISCAL_PERIOD", row, reason
-    if _text(row.get("accounting_basis")) != _text(previous.get("accounting_basis")):
-        return "LOST_ACCOUNTING_BASIS", row, reason
     return "UNRESOLVED_MATCH", row, reason or _text(row.get("classification"))
 
 
