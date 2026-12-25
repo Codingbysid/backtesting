@@ -1,0 +1,12 @@
+{
+  "timezone": "America/New_York",
+  "calendar": "XNYS",
+  "enabled": false,
+  "phases": [
+    {"name": "opening-settlement", "local_time": "09:45", "phase": "settle"},
+    {"name": "retry-settlement", "local_time": "10:15", "phase": "settle"},
+    {"name": "post-close-decision", "local_time": "16:35", "phase": "daily"},
+    {"name": "eod-reconcile", "local_time": "17:00", "phase": "reconcile"}
+  ],
+  "notes": "Skip non-trading sessions with the XNYS calendar. Early closes still use America/New_York local times. Do not convert these to a fixed UTC cron across daylight-saving transitions. Schedules remain disabled."
+}
