@@ -24,7 +24,9 @@ from src.event_alpha_v8.etf import ORIGINAL_ETFS
 from src.event_alpha_final.account import PaperAccount, combination_target
 from src.event_alpha_final.allocation import calculate_allocation
 from src.event_alpha_final.config import ACCOUNT_ID, CCFA_DB, DB_PATH, LOCK_PATH, OUT_DIR, config_hash, load_config
+from src.event_alpha_final.decisions import persist_versioned_decision
 from src.event_alpha_final.engine import process_completed_sessions, settle_session
+from src.event_alpha_final.provenance import decision_input_hash
 from src.event_alpha_final.readiness import DataReadiness, accounting_readiness, decision_readiness
 from src.event_alpha_final.targets import build_next_execution_targets
 from src.event_alpha_final.dashboard import write_dashboard
@@ -161,6 +163,7 @@ def account_snapshot():
         nav = pd.read_sql_query("SELECT * FROM daily_nav ORDER BY session", conn)
         positions = _load_positions(conn)
         orders = [dict(r) for r in conn.execute("SELECT * FROM orders WHERE status='PENDING' ORDER BY execution_session, ticker").fetchall()]
+        blocked = [dict(r) for r in conn.execute("SELECT * FROM orders WHERE status='BLOCKED_AUDIT' ORDER BY ticker").fetchall()]
         fills = [dict(r) for r in conn.execute("SELECT * FROM fills ORDER BY recorded_utc DESC LIMIT 30").fetchall()]
         last_run = conn.execute("SELECT * FROM run_log ORDER BY started_utc DESC LIMIT 1").fetchone()
     finally:
@@ -217,6 +220,7 @@ def account_snapshot():
         "alerts": alerts,
         "open_positions": len(positions),
         "pending_order_count": len(orders),
+        "blocked_orders": blocked,
         "latest_decision": None,
         "config_hash": None if account is None else account["config_hash"],
     }
@@ -493,32 +497,23 @@ def phase_daily(dry_run=False, db_path=None):
                 target = built["targets"]
             elif not decision_gate["ready"]:
                 status_block = "DATA_BLOCKED"
-            input_hash = deterministic_id(decision_session, target, digest)
-            decision_id = deterministic_id("decision", decision_session, execution_session, digest)
+            input_hash = decision_input_hash(
+                inputs,
+                account,
+                existing,
+                {"skipped": skipped, "decision_session": decision_session, "execution_session": execution_session},
+            )
             if execution_session and decision_gate["ready"]:
-                conn.execute(
-                    """INSERT OR IGNORE INTO decisions(decision_id, decision_session, execution_session, generated_utc, config_hash, input_hash, target_json, diagnostics_json)
-                       VALUES (?,?,?,?,?,?,?,?)""",
-                    (
-                        decision_id,
-                        decision_session,
-                        execution_session,
-                        utc_now_iso(),
-                        digest,
-                        input_hash,
-                        json.dumps(target, sort_keys=True),
-                        json.dumps({"cold_start_skipped": skipped, "allocation": None if built is None else built["allocation"].to_dict()}, default=str),
-                    ),
+                persist_versioned_decision(
+                    conn,
+                    decision_session=decision_session,
+                    execution_session=execution_session,
+                    config_hash=digest,
+                    input_hash=input_hash,
+                    targets=target,
+                    diagnostics={"cold_start_skipped": skipped, "allocation": None if built is None else built["allocation"].to_dict()},
+                    reason="next_open",
                 )
-                created = utc_now_iso()
-                for ticker, weight in target.items():
-                    sleeve = "ETF" if ticker in ORIGINAL_ETFS else "EQUITY"
-                    order_id = deterministic_id("order", decision_id, ticker, execution_session)
-                    conn.execute(
-                        """INSERT OR IGNORE INTO orders(order_id, decision_id, ticker, sleeve, side, target_weight, execution_session, status, created_utc, reason)
-                           VALUES (?,?,?,?,?,?,?,?,?,?)""",
-                        (order_id, decision_id, ticker, sleeve, "TARGET" if weight > 1e-12 else "EXIT", weight, execution_session, "PENDING", created, "next_open"),
-                    )
             alerts = collect_alerts({"current_drawdown": 0.0, "gross_exposure": 0.0, "cash": account["cash"], "config_mismatch": False})
             status = "WAITING_FOR_MARKET"
             phase = market_phase()
@@ -582,6 +577,75 @@ def phase_reconcile():
     return result
 
 
+def phase_refresh_decision(db_path=None):
+    cfg = load_config()
+    digest = config_hash(cfg)
+    require_reproduction()
+    target_db = Path(db_path) if db_path is not None else DB_PATH
+    with process_lock(LOCK_PATH):
+        conn = connect_database(target_db)
+        try:
+            account = _account_row(conn)
+            if account is None:
+                raise RuntimeError("Account is not initialized")
+            if account["config_hash"] != digest:
+                raise RuntimeError("Configuration hash mismatch blocks new execution")
+            inputs = _build_forward_inputs()
+            calendar = inputs["calendar"]
+            last_data = pd.Timestamp(calendar[-1])
+            activation = _activation_date(account)
+            next_exec = next_session(xnys_calendar(last_data, last_data + pd.Timedelta(days=10)), last_data)
+            if next_exec is None:
+                raise RuntimeError("No next eligible execution session")
+            existing = {p["ticker"]: p["shares"] for p in _load_positions(conn)}
+            built = build_next_execution_targets(
+                inputs["events"],
+                inputs["panels"],
+                inputs["equity_returns"].reindex(calendar).fillna(0.0),
+                inputs["share_returns"].reindex(calendar).fillna(0.0),
+                inputs["closes_full"],
+                inputs["scale"],
+                last_data,
+                next_exec,
+                activation,
+                existing,
+                cold_start=True,
+            )
+            input_hash = decision_input_hash(
+                inputs,
+                account,
+                existing,
+                {"decision_session": str(last_data.date()), "execution_session": str(pd.Timestamp(next_exec).date())},
+            )
+            result = persist_versioned_decision(
+                conn,
+                decision_session=str(last_data.date()),
+                execution_session=str(pd.Timestamp(next_exec).date()),
+                config_hash=digest,
+                input_hash=input_hash,
+                targets=built["targets"],
+                diagnostics={"allocation": built["allocation"].to_dict(), "engine": "1.0.2"},
+                reason="refresh_decision",
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    printable = {
+        "decision_id": result["decision_id"],
+        "revision": result["revision"],
+        "idempotent": result["idempotent"],
+        "order_count": len(result["orders"]),
+        "execution_session": str(pd.Timestamp(next_exec).date()),
+        "pending": [
+            {"ticker": row["ticker"], "weight": row["target_weight"], "status": row["status"], "order_id": row["order_id"]}
+            for row in result["orders"]
+            if float(row["target_weight"] or 0) > 1e-12
+        ],
+    }
+    print(json.dumps(printable, indent=2, default=str))
+    return result
+
+
 def phase_dry_run():
     phase_preflight()
     before = DB_PATH.read_bytes() if DB_PATH.exists() else b""
@@ -626,6 +690,8 @@ def main(argv=None):
         phase_reconcile()
     elif phase == "dry-run":
         phase_dry_run()
+    elif phase == "refresh-decision":
+        phase_refresh_decision()
     else:
         raise SystemExit(f"Unknown phase: {phase}")
     return 0

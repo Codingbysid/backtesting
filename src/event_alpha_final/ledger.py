@@ -224,6 +224,8 @@ def connect_database(path):
     connection.execute("PRAGMA synchronous = FULL")
     connection.executescript(SCHEMA)
     migrate(connection)
+    from src.event_alpha_final.decisions import migrate_revisions
+    migrate_revisions(connection)
     return connection
 
 
