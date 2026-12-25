@@ -1,0 +1,8 @@
+{
+  "Name": "event-alpha-v9-final-paper",
+  "ScheduleExpression": "cron(35 16 ? * MON-FRI *)",
+  "ScheduleExpressionTimezone": "America/New_York",
+  "FlexibleTimeWindow": {"Mode": "OFF"},
+  "State": "DISABLED",
+  "Description": "Post-close decision run. Opening settlement is a separate invocation after reliable opens exist. Not enabled by this package."
+}

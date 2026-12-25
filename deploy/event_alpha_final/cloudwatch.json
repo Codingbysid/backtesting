@@ -1,0 +1,5 @@
+{
+  "logGroup": "/aws/lambda/event-alpha-v9-final-paper",
+  "retentionDays": 30,
+  "metrics": ["Errors", "Duration", "Throttles"]
+}
