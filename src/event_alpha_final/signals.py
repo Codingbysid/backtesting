@@ -34,7 +34,14 @@ def apply_s2_filter(panels, s2):
 
 
 def event_records(events, calendar):
+    from src.event_alpha_final.execution import xnys_calendar
+
     calendar = pd.DatetimeIndex(calendar)
+    if len(calendar):
+        extra = xnys_calendar(calendar[-1] + pd.Timedelta(days=1), calendar[-1] + pd.Timedelta(days=10))
+        extra = [day for day in extra if day > calendar[-1]]
+        if extra:
+            calendar = pd.DatetimeIndex(list(calendar) + [extra[0]])
     rows = []
     for event in events:
         signal = pd.Timestamp(event.signal_date).normalize()

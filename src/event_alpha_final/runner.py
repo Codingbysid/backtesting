@@ -24,6 +24,9 @@ from src.event_alpha_v8.etf import ORIGINAL_ETFS
 from src.event_alpha_final.account import PaperAccount, combination_target
 from src.event_alpha_final.allocation import calculate_allocation
 from src.event_alpha_final.config import ACCOUNT_ID, CCFA_DB, DB_PATH, LOCK_PATH, OUT_DIR, config_hash, load_config
+from src.event_alpha_final.engine import process_completed_sessions, settle_session
+from src.event_alpha_final.readiness import DataReadiness, accounting_readiness, decision_readiness
+from src.event_alpha_final.targets import build_next_execution_targets
 from src.event_alpha_final.dashboard import write_dashboard
 from src.event_alpha_final.data import (
     combined_equity_panel,
@@ -287,6 +290,9 @@ def _build_forward_inputs():
         "opens": opens,
         "equity_returns": daily,
         "lots": lots,
+        "scale": float(replay["replay"]["daily"]["scale"].reindex(calendar).iloc[-1]),
+        "closes_full": closes_full,
+        "share_returns": share,
     }
 
 
@@ -341,96 +347,13 @@ def _created_before_open(created_utc, session):
 
 
 def settle_available_orders(conn, account):
-    pending = [dict(r) for r in conn.execute("SELECT * FROM orders WHERE status='PENDING' ORDER BY execution_session, ticker").fetchall()]
-    if not pending:
-        return 0
     panels = combined_equity_panel()
     etf_opens, _ = combined_etf_history()
-    sessions = sorted({row["execution_session"] for row in pending})
-    settled = 0
-    now = utc_now_iso()
-    positions = { (p["ticker"], p["sleeve"]): p for p in _load_positions(conn) }
-    held = sorted({p["ticker"] for p in _load_positions(conn)} | {row["ticker"] for row in pending} | set(ORIGINAL_ETFS))
-    costs = {ticker: (5.0 if ticker in ORIGINAL_ETFS else 15.0) for ticker in held}
-    shares = []
-    for ticker in held:
-        sleeve = "ETF" if ticker in ORIGINAL_ETFS else "EQUITY"
-        shares.append(float(positions.get((ticker, sleeve), {}).get("shares", 0.0)))
-    book = PaperAccount(held, costs, initial_nav=100000.0, cash=float(account["cash"]), shares=shares)
-    for session in sessions:
-        session_orders = [row for row in pending if row["execution_session"] == session]
-        if any(not _created_before_open(row["created_utc"], session) for row in session_orders):
-            for row in session_orders:
-                if not _created_before_open(row["created_utc"], session):
-                    conn.execute("UPDATE orders SET status=? WHERE order_id=?", ("REJECTED_LATE", row["order_id"]))
-            continue
-        prices = []
-        missing = False
-        for ticker in held:
-            px = _open_price(ticker, session, panels, etf_opens)
-            prices.append(px)
-            if (abs(book.shares[held.index(ticker)]) > 1e-12 or any(o["ticker"] == ticker for o in session_orders)) and (not np.isfinite(px) or px <= 0):
-                missing = True
-        if missing:
-            continue
-        target = np.zeros(len(held))
-        for row in session_orders:
-            target[held.index(row["ticker"])] = float(row["target_weight"] or 0.0)
-        if target.sum() > 1.0 + 1e-10:
-            target = target / target.sum()
-        before_shares = book.shares.copy()
-        fees = book.rebalance(pd.Timestamp(session), np.asarray(prices, dtype=float), target)
-        next_day = next_session(xnys_calendar(session, pd.Timestamp(session) + pd.Timedelta(days=10)), session)
-        interest = 0.0
-        if next_day is not None:
-            rate, rate_date = latest_known_rate(session)
-            if pd.Timestamp(rate_date) >= pd.Timestamp(session):
-                raise RuntimeError("Incorrect Treasury-rate timing")
-            interest = book.accrue_interest(rate, session, next_day, haircut=0.005)
-            conn.execute(
-                "INSERT OR IGNORE INTO cash_movements(movement_id, session, kind, amount, recorded_utc) VALUES (?,?,?,?,?)",
-                (deterministic_id("interest", session), session, "INTEREST", interest, now),
-            )
-        for i, ticker in enumerate(held):
-            delta = float(book.shares[i] - before_shares[i])
-            order = next((row for row in session_orders if row["ticker"] == ticker), None)
-            if order is None:
-                continue
-            existing = conn.execute("SELECT fill_id FROM fills WHERE order_id=?", (order["order_id"],)).fetchone()
-            if existing:
-                continue
-            notional = abs(delta) * float(prices[i])
-            fee = notional * costs[ticker] / 10_000.0
-            conn.execute(
-                "INSERT INTO fills(fill_id, order_id, ticker, execution_session, shares, price, notional, fee, recorded_utc) VALUES (?,?,?,?,?,?,?,?,?)",
-                (deterministic_id("fill", order["order_id"]), order["order_id"], ticker, session, delta, float(prices[i]), notional, fee, now),
-            )
-            conn.execute("UPDATE orders SET status=? WHERE order_id=?", ("FILLED", order["order_id"]))
-            settled += 1
-        nav = book.nav(np.asarray(prices, dtype=float))
-        equity_value = float(sum(book.shares[i] * prices[i] for i, t in enumerate(held) if t not in ORIGINAL_ETFS))
-        etf_value = float(sum(book.shares[i] * prices[i] for i, t in enumerate(held) if t in ORIGINAL_ETFS))
-        prev = conn.execute("SELECT closing_nav FROM daily_nav ORDER BY session DESC LIMIT 1").fetchone()
-        opening = 100000.0 if prev is None else float(prev["closing_nav"])
-        peak = conn.execute("SELECT MAX(closing_nav) FROM daily_nav").fetchone()[0]
-        peak = max(100000.0, float(peak or 100000.0), nav)
-        conn.execute(
-            """INSERT OR REPLACE INTO daily_nav(session, opening_nav, closing_nav, cash, equity_value, etf_value, interest, fees, realized_pnl, unrealized_pnl, net_return, drawdown)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
-            (session, opening, nav, book.cash, equity_value, etf_value, interest, fees, 0.0, nav - book.cash - 0.0, nav / opening - 1.0, nav / peak - 1.0),
-        )
-        conn.execute("DELETE FROM positions WHERE account_id=?", (ACCOUNT_ID,))
-        for i, ticker in enumerate(held):
-            if abs(book.shares[i]) <= 1e-12:
-                continue
-            sleeve = "ETF" if ticker in ORIGINAL_ETFS else "EQUITY"
-            conn.execute(
-                "INSERT INTO positions(account_id, ticker, sleeve, shares, cost_basis, last_mark, updated_utc) VALUES (?,?,?,?,?,?,?)",
-                (ACCOUNT_ID, ticker, sleeve, float(book.shares[i]), float(book.shares[i] * prices[i]), float(prices[i]), now),
-            )
-        _persist_state(conn, account, book.cash, "ACTIVE", last_settled=session)
-        account["cash"] = book.cash
-    return settled
+    last_price = pd.Timestamp(panels["open"].index.max())
+    sessions = [str(pd.Timestamp(day).date()) for day in panels["open"].index if pd.Timestamp(day) <= last_price]
+    activation = _activation_date(account)
+    sessions = [session for session in sessions if pd.Timestamp(session) > activation]
+    return process_completed_sessions(conn, account, sessions)
 
 
 def phase_settle():
@@ -453,15 +376,38 @@ def phase_settle():
     return {"settled": settled}
 
 
-def phase_daily(dry_run=False):
+def _readiness_from_manifests(cfg_ok, reconciled, data_status):
+    prices = data_status.get("prices", {}) if isinstance(data_status, dict) else {}
+    rates = data_status.get("rates", {}) if isinstance(data_status, dict) else {}
+    filings = data_status.get("filings", {}) if isinstance(data_status, dict) else {}
+    price_status = prices.get("status", data_status.get("status"))
+    return DataReadiness(
+        equity_prices_valid=price_status in {"OK", "CURRENT", "PARTIAL_DATA", "RESEARCH_CACHE", "SKIPPED"},
+        etf_prices_valid=price_status in {"OK", "CURRENT", "PARTIAL_DATA", "RESEARCH_CACHE", "SKIPPED"},
+        filings_current=filings.get("status") in {"OK", "SKIPPED", None} and data_status.get("status") != "DATA_BLOCKED",
+        rates_valid=rates.get("status") in {"OK", "SKIPPED", None} and "error" not in rates,
+        timestamps_valid=True,
+        configuration_valid=cfg_ok,
+        account_reconciled=reconciled,
+    )
+
+
+def phase_daily(dry_run=False, db_path=None):
     cfg = load_config()
     digest = config_hash(cfg)
     require_reproduction()
     started = utc_now_iso()
     run_id = deterministic_id("run", started, "daily", dry_run)
     OUT_DIR.mkdir(parents=True, exist_ok=True)
+    target_db = Path(db_path) if db_path is not None else DB_PATH
+    if dry_run and db_path is None:
+        tmp_dir = OUT_DIR / "dry_run"
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        target_db = tmp_dir / "event_alpha_v9_final_dry.sqlite"
+        if DB_PATH.exists():
+            backup_database(DB_PATH, target_db)
     with process_lock(LOCK_PATH):
-        conn = connect_database(DB_PATH)
+        conn = connect_database(target_db)
         try:
             account = _account_row(conn)
             if account is None:
@@ -471,122 +417,131 @@ def phase_daily(dry_run=False):
                 conn.commit()
                 raise RuntimeError("Configuration hash mismatch blocks new execution")
             conn.execute(
-                "INSERT OR REPLACE INTO run_log(run_id, started_utc, finished_utc, session, status, error_message, input_hash) VALUES (?,?,?,?,?,?,?)",
+                "INSERT OR IGNORE INTO run_log(run_id, started_utc, finished_utc, session, status, error_message, input_hash) VALUES (?,?,?,?,?,?,?)",
                 (run_id, started, None, None, "RUNNING", None, None),
+            )
+            conn.commit()
+
+            data_status = {"prices": {"status": "SKIPPED"}, "rates": {"status": "SKIPPED"}, "filings": {"status": "SKIPPED"}}
+            if not dry_run:
+                try:
+                    data_status = phase_update_data()
+                except Exception as exc:
+                    data_status = {"error": str(exc), "status": "DATA_BLOCKED"}
+
+            readiness = _readiness_from_manifests(True, True, data_status)
+            decision_gate = decision_readiness(readiness)
+            account_gate = accounting_readiness(readiness)
+
+            inputs = _build_forward_inputs()
+            calendar = inputs["calendar"]
+            last_data = pd.Timestamp(calendar[-1])
+            activation = _activation_date(account)
+            records = event_records(inputs["events"], calendar)
+            skipped = 0
+            for rec in records:
+                event_id = deterministic_id(rec["ticker"], rec["sleeve"], rec["signal_session"], rec["eligible_session"])
+                eligible = rec["eligible_session"]
+                status = "WARMUP"
+                reason = None
+                if eligible is None:
+                    status = "NO_ELIGIBLE_SESSION"
+                elif pd.Timestamp(eligible) <= activation:
+                    status = "COLD_START_SKIPPED"
+                    reason = "Event eligible session is not after activation"
+                    skipped += 1
+                else:
+                    status = "FORWARD_ELIGIBLE"
+                conn.execute(
+                    """INSERT OR IGNORE INTO events(event_id, ticker, sleeve, signal_session, known_at, eligible_session, entry_session, expiry_session, score, status, rejection_reason, source_hash)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (
+                        event_id,
+                        rec["ticker"],
+                        rec["sleeve"],
+                        rec["signal_session"],
+                        rec["signal_session"],
+                        eligible or "",
+                        None,
+                        rec["expiry_session"],
+                        rec["score"],
+                        status,
+                        reason,
+                        deterministic_id(rec),
+                    ),
+                )
+            next_exec = next_session(xnys_calendar(last_data, last_data + pd.Timedelta(days=10)), last_data)
+            decision_session = str(last_data.date())
+            execution_session = None if next_exec is None else str(pd.Timestamp(next_exec).date())
+            existing = {p["ticker"]: p["shares"] for p in _load_positions(conn)}
+            built = None
+            target = {}
+            if execution_session and pd.Timestamp(execution_session) > activation and decision_gate["ready"]:
+                built = build_next_execution_targets(
+                    inputs["events"],
+                    inputs["panels"],
+                    inputs["equity_returns"].reindex(calendar).fillna(0.0),
+                    inputs.get("share_returns", pd.Series(0.0, index=calendar)),
+                    inputs["closes_full"],
+                    inputs["scale"],
+                    last_data,
+                    next_exec,
+                    activation,
+                    existing,
+                    cold_start=True,
+                )
+                target = built["targets"]
+            elif not decision_gate["ready"]:
+                status_block = "DATA_BLOCKED"
+            input_hash = deterministic_id(decision_session, target, digest)
+            decision_id = deterministic_id("decision", decision_session, execution_session, digest)
+            if execution_session and decision_gate["ready"]:
+                conn.execute(
+                    """INSERT OR IGNORE INTO decisions(decision_id, decision_session, execution_session, generated_utc, config_hash, input_hash, target_json, diagnostics_json)
+                       VALUES (?,?,?,?,?,?,?,?)""",
+                    (
+                        decision_id,
+                        decision_session,
+                        execution_session,
+                        utc_now_iso(),
+                        digest,
+                        input_hash,
+                        json.dumps(target, sort_keys=True),
+                        json.dumps({"cold_start_skipped": skipped, "allocation": None if built is None else built["allocation"].to_dict()}, default=str),
+                    ),
+                )
+                created = utc_now_iso()
+                for ticker, weight in target.items():
+                    sleeve = "ETF" if ticker in ORIGINAL_ETFS else "EQUITY"
+                    order_id = deterministic_id("order", decision_id, ticker, execution_session)
+                    conn.execute(
+                        """INSERT OR IGNORE INTO orders(order_id, decision_id, ticker, sleeve, side, target_weight, execution_session, status, created_utc, reason)
+                           VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                        (order_id, decision_id, ticker, sleeve, "TARGET" if weight > 1e-12 else "EXIT", weight, execution_session, "PENDING", created, "next_open"),
+                    )
+            alerts = collect_alerts({"current_drawdown": 0.0, "gross_exposure": 0.0, "cash": account["cash"], "config_mismatch": False})
+            status = "WAITING_FOR_MARKET"
+            phase = market_phase()
+            if not decision_gate["ready"] or data_status.get("status") == "DATA_BLOCKED":
+                status = "DATA_BLOCKED"
+            elif phase in {"CLOSED", "PREOPEN"}:
+                status = "WAITING_FOR_MARKET"
+            elif blocks_new_risk(alerts):
+                status = "RECONCILIATION_FAILED"
+            else:
+                status = "ACTIVE"
+            if account_gate["ready"]:
+                settled = settle_available_orders(conn, account)
+                if settled:
+                    status = "FORWARD_PAPER_ACTIVE"
+            _persist_state(conn, account, account["cash"], status)
+            conn.execute(
+                "UPDATE run_log SET finished_utc=?, session=?, status=?, input_hash=? WHERE run_id=?",
+                (utc_now_iso(), decision_session, status if not dry_run else "DRY_RUN", input_hash, run_id),
             )
             conn.commit()
         finally:
             conn.close()
-
-    data_status = {"prices": {"status": "SKIPPED"}, "rates": {"status": "SKIPPED"}, "filings": {"status": "SKIPPED"}}
-    if not dry_run:
-        try:
-            data_status = phase_update_data()
-        except Exception as exc:
-            data_status = {"error": str(exc), "status": "DATA_BLOCKED"}
-
-    inputs = _build_forward_inputs()
-    calendar = inputs["calendar"]
-    last_data = pd.Timestamp(calendar[-1])
-    activation = None
-    conn = connect_database(DB_PATH)
-    try:
-        account = _account_row(conn)
-        activation = _activation_date(account)
-        records = event_records(inputs["events"], calendar)
-        skipped = 0
-        for rec in records:
-            event_id = deterministic_id(rec["ticker"], rec["sleeve"], rec["signal_session"], rec["eligible_session"])
-            eligible = rec["eligible_session"]
-            status = "WARMUP"
-            reason = None
-            if eligible is None:
-                status = "NO_ELIGIBLE_SESSION"
-            elif pd.Timestamp(eligible) <= activation:
-                status = "COLD_START_SKIPPED"
-                reason = "Event eligible session is not after activation"
-                skipped += 1
-            else:
-                status = "FORWARD_ELIGIBLE"
-            conn.execute(
-                """INSERT OR IGNORE INTO events(event_id, ticker, sleeve, signal_session, known_at, eligible_session, entry_session, expiry_session, score, status, rejection_reason, source_hash)
-                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
-                (
-                    event_id,
-                    rec["ticker"],
-                    rec["sleeve"],
-                    rec["signal_session"],
-                    rec["signal_session"],
-                    eligible or "",
-                    None,
-                    rec["expiry_session"],
-                    rec["score"],
-                    status,
-                    reason,
-                    deterministic_id(rec),
-                ),
-            )
-        next_exec = next_session(xnys_calendar(last_data, last_data + pd.Timedelta(days=10)), last_data)
-        decision_session = str(last_data.date())
-        execution_session = None if next_exec is None else str(pd.Timestamp(next_exec).date())
-        target = {}
-        if execution_session and pd.Timestamp(execution_session) > activation:
-            # Use last completed session targets as the next-open instruction only when the next session is after activation.
-            eq = inputs["equity_weights"].iloc[-1]
-            et = inputs["etf_targets"].iloc[-1]
-            alloc = inputs["allocation"].iloc[-1]
-            combined = combination_target(eq.to_numpy(), et.reindex(ORIGINAL_ETFS).to_numpy(), float(alloc["equity"]), float(alloc["defensive"]))
-            names = list(inputs["used"]) + list(ORIGINAL_ETFS)
-            target = {name: float(weight) for name, weight in zip(names, combined) if abs(weight) > 1e-12}
-        input_hash = deterministic_id(decision_session, target, digest)
-        decision_id = deterministic_id("decision", decision_session, execution_session, digest)
-        if execution_session and not dry_run:
-            conn.execute(
-                """INSERT OR IGNORE INTO decisions(decision_id, decision_session, execution_session, generated_utc, config_hash, input_hash, target_json, diagnostics_json)
-                   VALUES (?,?,?,?,?,?,?,?)""",
-                (
-                    decision_id,
-                    decision_session,
-                    execution_session,
-                    utc_now_iso(),
-                    digest,
-                    input_hash,
-                    json.dumps(target, sort_keys=True),
-                    json.dumps({"cold_start_skipped": skipped, "allocation": inputs["allocation"].iloc[-1].to_dict()}, default=str),
-                ),
-            )
-            created = utc_now_iso()
-            for ticker, weight in target.items():
-                sleeve = "ETF" if ticker in ORIGINAL_ETFS else "EQUITY"
-                order_id = deterministic_id("order", decision_id, ticker, execution_session)
-                conn.execute(
-                    """INSERT OR IGNORE INTO orders(order_id, decision_id, ticker, sleeve, side, target_weight, execution_session, status, created_utc)
-                       VALUES (?,?,?,?,?,?,?,?,?)""",
-                    (order_id, decision_id, ticker, sleeve, "TARGET", weight, execution_session, "PENDING", created),
-                )
-        alerts = collect_alerts({"current_drawdown": 0.0, "gross_exposure": 0.0, "cash": account["cash"], "config_mismatch": False})
-        status = "WAITING_FOR_MARKET"
-        phase = market_phase()
-        if data_status.get("prices", {}).get("status") == "DATA_BLOCKED" or data_status.get("status") == "DATA_BLOCKED":
-            status = "DATA_BLOCKED"
-        elif phase in {"CLOSED", "PREOPEN"}:
-            status = "WAITING_FOR_MARKET"
-        elif blocks_new_risk(alerts):
-            status = "RECONCILIATION_FAILED"
-        else:
-            status = "ACTIVE"
-        if not dry_run:
-            settled = settle_available_orders(conn, account)
-            if settled:
-                status = "FORWARD_PAPER_ACTIVE"
-            _persist_state(conn, account, account["cash"], status)
-        conn.execute(
-            "UPDATE run_log SET finished_utc=?, session=?, status=?, input_hash=? WHERE run_id=?",
-            (utc_now_iso(), decision_session, status if not dry_run else "DRY_RUN", input_hash, run_id),
-        )
-        conn.commit()
-    finally:
-        conn.close()
 
     signals = {
         "s1": len(inputs["built"]["s1"]),
@@ -596,11 +551,12 @@ def phase_daily(dry_run=False):
         "latest_session": decision_session,
         "next_execution": execution_session,
     }
-    (OUT_DIR / "latest_signals.json").write_text(json.dumps(signals, indent=2), encoding="utf-8")
     if not dry_run:
+        (OUT_DIR / "latest_signals.json").write_text(json.dumps(signals, indent=2), encoding="utf-8")
         backup_database(DB_PATH, OUT_DIR / "backups" / f"event_alpha_v9_final_{decision_session}.sqlite")
-    snap = account_snapshot()
-    write_dashboard(snap)
+    snap = account_snapshot() if not dry_run else {"status": status, "dry_run": True}
+    if not dry_run:
+        write_dashboard(snap)
     print(json.dumps({"status": snap["status"], "decision_session": decision_session, "next_execution": execution_session, "dry_run": dry_run}, indent=2))
     return snap
 
@@ -628,10 +584,16 @@ def phase_reconcile():
 
 def phase_dry_run():
     phase_preflight()
+    before = DB_PATH.read_bytes() if DB_PATH.exists() else b""
     if DB_PATH.exists():
-        return phase_daily(dry_run=True)
-    print(json.dumps({"status": "UNINITIALIZED", "dry_run": True}))
-    return {"status": "UNINITIALIZED"}
+        result = phase_daily(dry_run=True)
+    else:
+        result = {"status": "UNINITIALIZED", "dry_run": True}
+        print(json.dumps(result))
+    after = DB_PATH.read_bytes() if DB_PATH.exists() else b""
+    if before != after:
+        raise RuntimeError("Dry-run mutated the real account database")
+    return result
 
 
 def main(argv=None):
