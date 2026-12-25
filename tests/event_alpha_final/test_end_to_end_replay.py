@@ -1,4 +1,4 @@
-"""Independent end-to-end replay. Does not consume prebuilt combined target weights."""
+"""SETTLEMENT_PARITY. This test checks settlement accounting only, not full-pipeline parity."""
 
 from __future__ import annotations
 

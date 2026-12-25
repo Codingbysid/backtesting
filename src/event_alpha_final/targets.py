@@ -79,14 +79,15 @@ def plan_lots(events, opens, calendar):
     return lots, extended, sim
 
 
-def equity_weights_for_session(events, opens, calendar, session, scale, activation=None, cold_start=False):
+def equity_weights_for_session(events, opens, calendar, session, scale, activation=None, cold_start=False, planned=None):
     session = pd.Timestamp(session).normalize()
     work_events = list(events)
     work_calendar = pd.DatetimeIndex(calendar)
-    if cold_start:
-        extended_for_eligibility = extend_calendar(work_calendar)
-        work_events = forward_events(work_events, activation, extended_for_eligibility)
-    planned = plan_lots(work_events, opens, work_calendar)
+    if planned is None:
+        if cold_start:
+            extended_for_eligibility = extend_calendar(work_calendar)
+            work_events = forward_events(work_events, activation, extended_for_eligibility)
+        planned = plan_lots(work_events, opens, work_calendar)
     lots, extended, sim = planned
     names = [ticker for ticker in EQUITY_UNIVERSE if ticker in opens.columns]
     weights = pd.Series(0.0, index=names)
@@ -143,6 +144,7 @@ def build_next_execution_targets(
     activation,
     existing_positions,
     cold_start=True,
+    planned=None,
 ):
     last_session = pd.Timestamp(last_session)
     next_exec = pd.Timestamp(next_exec)
@@ -155,6 +157,7 @@ def build_next_execution_targets(
         scale,
         activation=activation,
         cold_start=cold_start,
+        planned=planned,
     )
     etf = next_etf_targets(etf_closes, last_session, next_exec)
     alloc = next_allocation(equity_returns, defensive_returns, next_exec)
