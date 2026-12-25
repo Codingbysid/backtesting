@@ -12,8 +12,17 @@ from urllib import error, request
 
 import pandas as pd
 
-from src.event_alpha_v124.decision import engineering_decision
-from src.event_alpha_v124.error_analysis import amount, analyze, comparable_pairs, numeric_agreement
+from src.event_alpha_v124.decision import engineering_decision, qualifies_for_repair
+from src.event_alpha_v124.error_analysis import (
+    adjacent_comparable_pairs,
+    amount,
+    analyze,
+    comparable_pairs,
+    compare_metric,
+    copyable_summary,
+    independent_pair_count,
+    numeric_agreement,
+)
 from src.event_alpha_v124.evidence import approved_sec_url, reconstruct_from_html, render_table, safe_text
 from src.event_alpha_v124.regression_audit import accepted_annual, classify_prior, economic_matches
 from src.event_alpha_v124.review_app import ReviewApp, first_unfinished, make_handler
@@ -367,18 +376,44 @@ def test_missing_forecast_regression_matching():
     assert accepted_annual(pd.DataFrame([{"classification": "ACCEPTED_ANNUAL_FORECAST"}, {"classification": "AMBIGUOUS_GUIDANCE"}])).shape[0] == 1
 
 
+def _forecast(**overrides):
+    row = {
+        "evidence_id": "E1",
+        "issuer_id": "ISS1",
+        "metric": "REVENUE",
+        "fiscal_year": "2020",
+        "period_end": "2020-12-31",
+        "currency": "USD",
+        "reporting_scope": "CONSOLIDATED",
+        "accounting_basis": "NOT_APPLICABLE",
+        "per_share_basis": "NOT_APPLICABLE",
+        "metric_definition": "REVENUE",
+        "accession_number": "A1",
+        "known_at": "2020-02-01T00:00:00+00:00",
+        "status": "LOCKED",
+        "action": "CURRENT",
+        "source_verified": True,
+        "fiscal_evidence": "EXPLICIT",
+        "low": "10",
+        "high": "12",
+        "classification": "ANNUAL_REVENUE",
+    }
+    row.update(overrides)
+    return row
+
+
 def test_comparable_fiscal_year_pair():
     records = [
-        {"evidence_id": "E1", "issuer_id": "ISS1", "accession_number": "A1", "status": "LOCKED", "human_classification": "ANNUAL_REVENUE", "fiscal_year": "2020"},
-        {"evidence_id": "E2", "issuer_id": "ISS1", "accession_number": "A2", "status": "LOCKED", "human_classification": "ANNUAL_REVENUE", "fiscal_year": "2020"},
+        _forecast(evidence_id="E1", accession_number="A1", known_at="2020-02-01T00:00:00+00:00"),
+        _forecast(evidence_id="E2", accession_number="A2", known_at="2020-05-01T00:00:00+00:00", low="11", high="13"),
     ]
     assert comparable_pairs(records) == 1
 
 
 def test_different_fiscal_year_pair_rejection():
     records = [
-        {"evidence_id": "E1", "issuer_id": "ISS1", "accession_number": "A1", "status": "LOCKED", "human_classification": "ANNUAL_REVENUE", "fiscal_year": "2020"},
-        {"evidence_id": "E2", "issuer_id": "ISS1", "accession_number": "A2", "status": "LOCKED", "human_classification": "ANNUAL_REVENUE", "fiscal_year": "2021"},
+        _forecast(evidence_id="E1", accession_number="A1", fiscal_year="2020", period_end="2020-12-31"),
+        _forecast(evidence_id="E2", accession_number="A2", fiscal_year="2021", period_end="2021-12-31", known_at="2021-02-01T00:00:00+00:00"),
     ]
     assert comparable_pairs(records) == 0
 
@@ -502,6 +537,231 @@ def _start(tmp_path, with_app=False, n=2):
     if with_app:
         return server, port, app
     return server, port
+
+
+def test_revenue_versus_eps_cannot_form_a_pair():
+    rows = [
+        _forecast(evidence_id="E1", metric="REVENUE", metric_definition="REVENUE"),
+        _forecast(evidence_id="E2", metric="EPS", metric_definition="EPS", accession_number="A2", accounting_basis="GAAP", per_share_basis="DILUTED", known_at="2020-05-01T00:00:00+00:00", low="1.1", high="1.2"),
+    ]
+    assert adjacent_comparable_pairs(rows) == []
+
+
+def test_different_currencies_cannot_form_a_pair():
+    rows = [
+        _forecast(evidence_id="E1", currency="USD"),
+        _forecast(evidence_id="E2", accession_number="A2", currency="EUR", known_at="2020-05-01T00:00:00+00:00"),
+    ]
+    assert adjacent_comparable_pairs(rows) == []
+
+
+def test_different_fiscal_endpoints_cannot_form_a_pair():
+    rows = [
+        _forecast(evidence_id="E1", period_end="2020-12-31"),
+        _forecast(evidence_id="E2", accession_number="A2", period_end="2021-01-31", known_at="2020-05-01T00:00:00+00:00"),
+    ]
+    assert adjacent_comparable_pairs(rows) == []
+
+
+def test_adjusted_and_gaap_eps_cannot_form_a_pair():
+    rows = [
+        _forecast(evidence_id="E1", metric="EPS", metric_definition="EPS", accounting_basis="GAAP", per_share_basis="DILUTED", low="1", high="2"),
+        _forecast(evidence_id="E2", metric="EPS", metric_definition="EPS", accounting_basis="ADJUSTED", per_share_basis="DILUTED", accession_number="A2", known_at="2020-05-01T00:00:00+00:00", low="1.2", high="2.2"),
+    ]
+    assert adjacent_comparable_pairs(rows) == []
+
+
+def test_same_timestamp_cannot_form_a_pair():
+    rows = [
+        _forecast(evidence_id="E1", known_at="2020-02-01T00:00:00+00:00"),
+        _forecast(evidence_id="E2", accession_number="A2", known_at="2020-02-01T00:00:00+00:00"),
+    ]
+    assert adjacent_comparable_pairs(rows) == []
+
+
+def test_previous_only_guidance_is_excluded():
+    rows = [
+        _forecast(evidence_id="E1", action="PREVIOUS_ONLY"),
+        _forecast(evidence_id="E2", accession_number="A2", known_at="2020-05-01T00:00:00+00:00"),
+    ]
+    assert adjacent_comparable_pairs(rows) == []
+
+
+def test_missing_range_cannot_create_confirmed_pair():
+    rows = [
+        _forecast(evidence_id="E1", low="", high=""),
+        _forecast(evidence_id="E2", accession_number="A2", known_at="2020-05-01T00:00:00+00:00"),
+    ]
+    assert adjacent_comparable_pairs(rows) == []
+
+
+def test_three_chronological_forecasts_produce_at_most_two_adjacent_comparisons():
+    rows = [
+        _forecast(evidence_id="E1", accession_number="A1", known_at="2020-02-01T00:00:00+00:00"),
+        _forecast(evidence_id="E2", accession_number="A2", known_at="2020-05-01T00:00:00+00:00", low="11", high="13"),
+        _forecast(evidence_id="E3", accession_number="A3", known_at="2020-08-01T00:00:00+00:00", low="12", high="14"),
+    ]
+    pairs = adjacent_comparable_pairs(rows)
+    assert len(pairs) == 2
+
+
+def test_overlapping_pairs_cannot_count_as_two_independent_pairs():
+    rows = [
+        _forecast(evidence_id="E1", accession_number="A1", known_at="2020-02-01T00:00:00+00:00"),
+        _forecast(evidence_id="E2", accession_number="A2", known_at="2020-05-01T00:00:00+00:00", low="11", high="13"),
+        _forecast(evidence_id="E3", accession_number="A3", known_at="2020-08-01T00:00:00+00:00", low="12", high="14"),
+    ]
+    assert independent_pair_count(adjacent_comparable_pairs(rows)) == 1
+
+
+def test_human_eps_versus_predicted_revenue_is_not_true_acceptance():
+    human = {"present": True, "metric": "EPS", "source_verified": True, "currency": "USD", "fiscal_year": "2020", "period_end": "2020-12-31", "reporting_scope": "CONSOLIDATED", "accounting_basis": "GAAP", "per_share_basis": "DILUTED", "metric_definition": "EPS", "low": "1.1", "high": "1.2"}
+    prediction = {"accepted": True, "metric": "REVENUE", "currency": "USD", "fiscal_year": "2020", "period_end": "2020-12-31", "reporting_scope": "CONSOLIDATED", "accounting_basis": "NOT_APPLICABLE", "per_share_basis": "NOT_APPLICABLE", "metric_definition": "REVENUE", "low": "10", "high": "12"}
+    assert compare_metric(human, prediction) != "TRUE_ACCEPTANCE"
+
+
+def test_incorrect_midpoint_is_not_true_acceptance():
+    human = {"present": True, "metric": "REVENUE", "source_verified": True, "currency": "USD", "fiscal_year": "2020", "period_end": "2020-12-31", "reporting_scope": "CONSOLIDATED", "accounting_basis": "NOT_APPLICABLE", "per_share_basis": "NOT_APPLICABLE", "metric_definition": "REVENUE", "low": "10", "high": "12"}
+    prediction = {**human, "accepted": True, "low": "10", "high": "14"}
+    assert compare_metric(human, prediction) == "NUMERIC_ASSOCIATION_ERROR"
+
+
+def test_both_creates_two_independent_metric_comparisons():
+    queue = [_item("E1")]
+    private = [{"evidence_id": "E1", "classification": "ACCEPTED_ANNUAL_FORECAST", "metric": "REVENUE", "guidance_low": "10", "guidance_high": "12", "currency": "USD", "fiscal_year": "2020", "period_end": "2020-12-31", "reporting_scope": "TOTAL_COMPANY", "accounting_basis": "NOT_APPLICABLE", "per_share_basis": "NOT_APPLICABLE"}]
+    labels = [{"evidence_id": "E1", "status": "LOCKED", "payload": json.dumps({
+        "classification": "BOTH", "action": "CURRENT", "fiscal_year": "2020", "period_end": "2020-12-31", "fiscal_evidence": "EXPLICIT",
+        "revenue_low": "10", "revenue_high": "12", "revenue_unit": "ACTUAL", "revenue_currency": "USD", "revenue_scope": "CONSOLIDATED",
+        "eps_low": "1.1", "eps_high": "1.2", "eps_currency": "USD", "eps_basis": "GAAP", "eps_share": "DILUTED", "eps_scope": "CONSOLIDATED",
+        "numeric_sufficient": "YES",
+    })}]
+    summary = analyze(queue, private, labels, True, {"E1": True})
+    metrics = [row["metric"] for row in summary["records"][0]["metric_comparisons"]]
+    assert metrics == ["REVENUE", "EPS"]
+    outcomes = {row["metric"]: row["outcome"] for row in summary["records"][0]["metric_comparisons"]}
+    assert outcomes["REVENUE"] == "TRUE_ACCEPTANCE"
+    assert outcomes["EPS"] == "MISSED_GUIDANCE"
+
+
+def test_correct_rejected_duplicate_is_not_an_extraction_error():
+    queue = [_item("E1")]
+    private = [{"evidence_id": "E1", "classification": "REJECTED_DUPLICATE", "metric": "REVENUE"}]
+    labels = [{"evidence_id": "E1", "status": "LOCKED", "payload": json.dumps({"classification": "ANNUAL_REVENUE", "action": "CURRENT"})}]
+    summary = analyze(queue, private, labels, True, {"E1": True})
+    assert "DUPLICATE_ERROR" not in summary["records"][0]["reasons"]
+
+
+def test_missing_evidence_defaults_to_insufficient():
+    human = {"present": True, "metric": "REVENUE", "source_verified": False}
+    assert compare_metric(human, {"accepted": True, "metric": "REVENUE"}) == "INSUFFICIENT_EVIDENCE"
+    queue = [_item("E1")]
+    labels = [{"evidence_id": "E1", "status": "LOCKED", "payload": json.dumps({"classification": "ANNUAL_REVENUE"})}]
+    summary = analyze(queue, [], labels, True, {})
+    assert "INSUFFICIENT_EVIDENCE" in summary["records"][0]["reasons"]
+
+
+def test_source_reconstruction_alone_cannot_establish_repairability():
+    assert qualifies_for_repair({
+        "mechanism": "EXPLICIT_METRIC_MISSED",
+        "human_confirmed": True,
+        "source_verified": True,
+        "explicit_evidence": False,
+        "causal_evidence": False,
+        "requires_future_data": False,
+    }) is False
+
+
+def test_three_misses_from_one_issuer_cannot_trigger_targeted_repair():
+    misses = [
+        {"evidence_id": f"E{i}", "issuer_id": "CIK0001053507", "mechanism": "EXPLICIT_METRIC_MISSED", "human_confirmed": True, "source_verified": True, "explicit_evidence": True, "causal_evidence": True, "requires_future_data": False, "deterministically_repairable": True}
+        for i in range(3)
+    ]
+    assert engineering_decision(15, misses, 0, True, False) != "ONE_TARGETED_REPAIR_JUSTIFIED"
+
+
+def test_three_verified_same_mechanism_misses_across_two_issuers_can_trigger_targeted_repair():
+    misses = [
+        {"evidence_id": "E1", "issuer_id": "ISS1", "mechanism": "NUMERIC_ASSOCIATION_ERROR", "human_confirmed": True, "source_verified": True, "explicit_evidence": True, "causal_evidence": True, "requires_future_data": False, "deterministically_repairable": True},
+        {"evidence_id": "E2", "issuer_id": "ISS2", "mechanism": "NUMERIC_ASSOCIATION_ERROR", "human_confirmed": True, "source_verified": True, "explicit_evidence": True, "causal_evidence": True, "requires_future_data": False, "deterministically_repairable": True},
+        {"evidence_id": "E3", "issuer_id": "ISS1", "mechanism": "NUMERIC_ASSOCIATION_ERROR", "human_confirmed": True, "source_verified": True, "explicit_evidence": True, "causal_evidence": True, "requires_future_data": False, "deterministically_repairable": True},
+    ]
+    assert engineering_decision(15, misses, 0, True, False) == "ONE_TARGETED_REPAIR_JUSTIFIED"
+
+
+def test_existing_locked_records_remain_immutable(tmp_path):
+    conn = connect(tmp_path / "labels.sqlite")
+    save_review(conn, _item(), "sid", {"classification": "HISTORICAL"}, "LOCKED")
+    try:
+        save_review(conn, _item(), "sid", {"classification": "WITHDRAWAL"}, "LOCKED")
+        assert False
+    except ValueError:
+        pass
+    assert conn.execute("SELECT payload FROM reviews").fetchone()[0].find("HISTORICAL") >= 0
+    conn.close()
+
+
+def test_existing_queue_fingerprint_remains_unchanged():
+    path = ROOT / "outputs" / "event_v124" / "review_queue.json"
+    queue = json.loads(path.read_text())
+    assert len(queue) == 20
+    assert queue[0]["queue_hash"] == "25b192a57bc6ba88f3e1f581f69698bb61777688c560af26b03432737809ba7c"
+    assert all(item["queue_hash"] == queue[0]["queue_hash"] for item in queue)
+
+
+def test_copyable_result_summary_contains_no_reviewer_identity():
+    summary = analyze([_item("E1")], [], [{"evidence_id": "E1", "status": "LOCKED", "reviewer": "sid-secret", "payload": json.dumps({"classification": "HISTORICAL"})}], True, {"E1": True})
+    text = copyable_summary(summary)
+    assert "sid-secret" not in text
+    assert "reviewer" not in text.lower()
+
+
+def test_unknown_fields_cannot_silently_become_positive_evidence():
+    row = _forecast(currency="UNKNOWN", period_end="", accounting_basis="UNSPECIFIED")
+    assert adjacent_comparable_pairs([row, _forecast(evidence_id="E2", accession_number="A2", known_at="2020-05-01T00:00:00+00:00")]) == []
+
+
+def test_intervening_withdrawals_prevent_stale_comparisons():
+    rows = [
+        _forecast(evidence_id="E1", accession_number="A1", known_at="2020-02-01T00:00:00+00:00"),
+        _forecast(evidence_id="E2", accession_number="A2", known_at="2020-08-01T00:00:00+00:00", low="12", high="14"),
+    ]
+    events = rows + [{
+        "evidence_id": "W1",
+        "issuer_id": "ISS1",
+        "metric": "REVENUE",
+        "fiscal_year": "2020",
+        "period_end": "2020-12-31",
+        "known_at": "2020-05-01T00:00:00+00:00",
+        "classification": "WITHDRAWAL",
+        "action": "WITHDRAWN",
+        "status": "LOCKED",
+    }]
+    assert adjacent_comparable_pairs(rows, events) == []
+
+
+def test_missing_currency_does_not_default_to_usd():
+    human = {"present": True, "metric": "REVENUE", "source_verified": True, "currency": "", "fiscal_year": "2020", "period_end": "2020-12-31", "reporting_scope": "CONSOLIDATED", "accounting_basis": "NOT_APPLICABLE", "per_share_basis": "NOT_APPLICABLE", "metric_definition": "REVENUE", "low": "10", "high": "12"}
+    prediction = {**human, "accepted": True, "currency": "USD"}
+    assert compare_metric(human, prediction) == "INCOMPLETE_HUMAN_EVIDENCE"
+
+
+def test_localhost_scoring_integration(tmp_path):
+    server, port, app = _start(tmp_path, with_app=True, n=2)
+    try:
+        home = request.urlopen(f"http://127.0.0.1:{port}/")
+        assert home.status == 200
+        body = home.read().decode()
+        assert "Save and next" in body
+        assert "ANNUAL REVENUE" in body
+        _post(port, app, 0, "LOCKED", classification="HISTORICAL")
+        _post(port, app, 1, "UNCERTAIN", classification="INSUFFICIENT")
+        finish = request.urlopen(f"http://127.0.0.1:{port}/finish").read().decode()
+        assert "Copy results" in finish
+        assert "sid" not in finish.split("copybox")[-1]
+        assert (tmp_path / "REVIEW_RESULTS.md").is_file()
+        assert (tmp_path / "metric_comparisons.csv").is_file()
+    finally:
+        server.shutdown()
 
 
 def _post(port, app, index, status, classification="HISTORICAL"):

@@ -8,13 +8,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from src.event_alpha_v124.error_analysis import analyze
+from src.event_alpha_v124.error_analysis import analyze, copyable_summary
 from src.event_alpha_v124.evidence import reconstruct, safe_text
 from src.event_alpha_v124.review_ui import page
-from src.event_alpha_v124.storage import connect, save_review
+from src.event_alpha_v124.storage import connect, load_amendments, save_review
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "outputs" / "event_v124"
+RESULTS = ROOT / "outputs" / "event_v1241"
 REPORT = ROOT / "reports" / "event_v124"
 MAX_BODY = 65536
 HIDDEN_MARKERS = (
@@ -63,7 +64,7 @@ def load_labels(db_path):
 
 
 class ReviewApp:
-    def __init__(self, queue_path, private_path, db_path, report_dir, out_dir, host="127.0.0.1", port=8124, cache=None):
+    def __init__(self, queue_path, private_path, db_path, report_dir, out_dir, host="127.0.0.1", port=8124, cache=None, results_dir=None):
         if host != "127.0.0.1":
             raise ValueError("localhost only")
         self.queue_path = Path(queue_path)
@@ -71,6 +72,7 @@ class ReviewApp:
         self.db_path = Path(db_path)
         self.report_dir = Path(report_dir)
         self.out_dir = Path(out_dir)
+        self.results_dir = Path(results_dir) if results_dir else Path(out_dir)
         self.host = host
         self.port = port
         self.cache = cache
@@ -153,10 +155,26 @@ class ReviewApp:
         evidence_ok = {}
         for item in queue:
             evidence_ok[item["evidence_id"]] = reconstruct(item, cache=self.cache).get("status") == "OK"
-        summary = analyze(queue, private, labels, integrity_ok, evidence_ok)
+        amendments = {}
+        if self.db_path.is_file():
+            conn = connect(self.db_path)
+            try:
+                amendments = load_amendments(conn)
+            finally:
+                conn.close()
+        summary = analyze(queue, private, labels, integrity_ok, evidence_ok, amendments)
+        summary["copyable_summary"] = copyable_summary(summary)
         self.out_dir.mkdir(parents=True, exist_ok=True)
+        self.results_dir.mkdir(parents=True, exist_ok=True)
         self.report_dir.mkdir(parents=True, exist_ok=True)
-        (self.out_dir / "diagnostic_summary.json").write_text(json.dumps(summary, indent=2, default=str))
+        encoded = json.dumps(summary, indent=2, default=str)
+        (self.out_dir / "diagnostic_summary.json").write_text(encoded)
+        (self.results_dir / "diagnostic_summary.json").write_text(encoded)
+        (self.results_dir / "REVIEW_RESULTS.md").write_text(summary["copyable_summary"] + "\n")
+        metric_lines = ["evidence_id,issuer_id,metric,outcome"]
+        for row in summary.get("metric_comparisons") or []:
+            metric_lines.append(f"{row['evidence_id']},{row['issuer_id']},{row['metric']},{row['outcome']}")
+        (self.results_dir / "metric_comparisons.csv").write_text("\n".join(metric_lines) + "\n")
         lines = ["evidence_id,issuer_id,status,human_classification,reasons"]
         for row in summary["records"]:
             reasons = "|".join(row["reasons"])
@@ -214,14 +232,19 @@ def make_handler(app: ReviewApp):
                         self._send(200, body)
                         return
                     summary = app.analyze_now()
+                    copy_text = summary.get("copyable_summary") or ""
                     html = (
                         "<html><body><h1>Diagnostic analysis</h1>"
                         f"<p>Engineering verdict: {safe_text(summary['engineering_verdict'])}</p>"
-                        f"<p>Reviewed {summary['reviewed']}. Locked {summary['locked']}. Uncertain {summary['uncertain']}.</p>"
-                        f"<p>Genuine annual revenue examples: {summary['genuine_annual_revenue']}</p>"
-                        f"<p>Genuine annual diluted EPS examples: {summary['genuine_annual_eps']}</p>"
-                        f"<p>Missed forecasts: {summary['missed_forecasts']}. Incorrect acceptances: {summary['incorrect_acceptances']}.</p>"
+                        f"<p>Cards reviewed: {safe_text(summary.get('cards_reviewed'))}. Decisive cards: {safe_text(summary.get('decisive_cards'))}. Uncertain: {safe_text(summary.get('uncertain'))}.</p>"
+                        f"<p>Verified annual revenue metrics: {safe_text(summary.get('genuine_annual_revenue'))}</p>"
+                        f"<p>Verified annual EPS metrics: {safe_text(summary.get('genuine_annual_eps'))}</p>"
+                        f"<p>Exact accepted metrics: {safe_text(summary.get('exact_accepted_metrics'))}. Missed metrics: {safe_text(summary.get('missed_metrics'))}. Incorrect acceptances: {safe_text(summary.get('accepted_incorrect_metrics'))}.</p>"
+                        f"<p>Potential revision pairs: {safe_text(summary.get('potential_revision_pairs'))}. Confirmed comparable pairs: {safe_text(summary.get('confirmed_comparable_pairs'))}. Independent confirmed pairs: {safe_text(summary.get('independent_confirmed_pairs'))}.</p>"
+                        f"<p>Systematic mechanisms: {safe_text(', '.join(summary.get('systematic_mechanisms') or []) or 'none')}</p>"
                         "<p>Formal extraction accuracy remains UNMEASURED. This sample is not validation evidence.</p>"
+                        f"<textarea id='copybox' rows='16' cols='80' readonly>{safe_text(copy_text)}</textarea>"
+                        "<p><button type='button' onclick=\"navigator.clipboard.writeText(document.getElementById('copybox').value)\">Copy results</button></p>"
                         "</body></html>"
                     )
                     self._send(200, html)
@@ -290,6 +313,7 @@ def serve(host="127.0.0.1", port=8124, app=None):
         OUT,
         host=host,
         port=port,
+        results_dir=RESULTS,
     )
     server = ThreadingHTTPServer((host, port), make_handler(app))
     print(f"Event Alpha guidance review http://{host}:{port}/", flush=True)

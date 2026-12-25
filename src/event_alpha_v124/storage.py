@@ -40,6 +40,23 @@ WHEN OLD.status = 'LOCKED'
 BEGIN
     SELECT RAISE(ABORT, 'Locked review is immutable');
 END;
+CREATE TABLE IF NOT EXISTS review_amendments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    evidence_id TEXT NOT NULL,
+    reviewer TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    recorded_at TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS prevent_amendment_update
+BEFORE UPDATE ON review_amendments
+BEGIN
+    SELECT RAISE(ABORT, 'Amendments are append-only');
+END;
+CREATE TRIGGER IF NOT EXISTS prevent_amendment_delete
+BEFORE DELETE ON review_amendments
+BEGIN
+    SELECT RAISE(ABORT, 'Amendments are append-only');
+END;
 """
 
 
@@ -89,15 +106,19 @@ def validate_payload(payload, status):
             raise ValueError("Reversed range")
         if prefix == "revenue" and any(v is not None and v < 0 for v in (low, high, point)):
             raise ValueError("Negative revenue is invalid")
+    unknown_tokens = {"", "UNKNOWN", "UNSPECIFIED"}
     if status == "LOCKED" and classification in {"ANNUAL_REVENUE", "BOTH"}:
         if str(payload.get("revenue_unknown") or "") != "YES":
             specified = any(str(payload.get(key) or "").strip() for key in ("revenue_low", "revenue_high", "revenue_point"))
-            if specified and (not str(payload.get("revenue_currency") or "").strip() or not str(payload.get("revenue_unit") or "").strip()):
+            currency = str(payload.get("revenue_currency") or "").strip().upper()
+            unit = str(payload.get("revenue_unit") or "").strip().upper()
+            if specified and (currency in unknown_tokens or unit in unknown_tokens):
                 raise ValueError("Currency and units required")
     if status == "LOCKED" and classification in {"ANNUAL_EPS", "BOTH"}:
         if str(payload.get("eps_unknown") or "") != "YES":
             specified = any(str(payload.get(key) or "").strip() for key in ("eps_low", "eps_high", "eps_point"))
-            if specified and not str(payload.get("eps_currency") or "").strip():
+            currency = str(payload.get("eps_currency") or "").strip().upper()
+            if specified and currency in unknown_tokens:
                 raise ValueError("Currency required")
     return payload
 
@@ -150,3 +171,29 @@ def save_review(conn, item, reviewer, payload, status):
         conn.rollback()
         raise
     return "SAVED"
+
+
+def save_amendment(conn, evidence_id, reviewer, payload):
+    reviewer = valid_reviewer(reviewer)
+    now = datetime.now(timezone.utc).isoformat()
+    encoded = json.dumps(payload, sort_keys=True, allow_nan=False)
+    conn.execute(
+        "INSERT INTO review_amendments (evidence_id, reviewer, payload, recorded_at) VALUES (?, ?, ?, ?)",
+        (evidence_id, reviewer, encoded, now),
+    )
+    conn.commit()
+    return "AMENDED"
+
+
+def load_amendments(conn):
+    rows = conn.execute(
+        "SELECT evidence_id, payload FROM review_amendments ORDER BY id"
+    ).fetchall()
+    merged = {}
+    for row in rows:
+        payload = json.loads(row["payload"])
+        current = merged.setdefault(row["evidence_id"], {})
+        for key, value in payload.items():
+            if key not in current or str(current.get(key) or "").strip() == "":
+                current[key] = value
+    return merged

@@ -28,6 +28,8 @@ table {{ border-collapse: collapse; width: 100%; }}
 th, td {{ border: 1px solid #ddd; padding: 4px 6px; font-size: 14px; }}
 pre {{ white-space: pre-wrap; }}
 .meta {{ opacity: 0.85; font-size: 14px; }}
+.help {{ background: #f3efe6; padding: 10px 12px; margin-bottom: 12px; }}
+.primary {{ font-weight: bold; padding: 8px 14px; }}
 </style></head>
 <body>
 <header>
@@ -57,6 +59,15 @@ pre {{ white-space: pre-wrap; }}
   <details id="doc"><summary>Complete document text</summary><pre>{safe_text(evidence.get('document_text'))}</pre></details>
 </section>
 <section>
+  <div class="help">
+    <strong>Help</strong>
+    <p>ANNUAL REVENUE — Management's forecast of company-wide sales for a full fiscal year.</p>
+    <p>DILUTED EPS — Management's forecast of earnings per diluted share.</p>
+    <p>HISTORICAL RESULTS — Financial performance already achieved.</p>
+    <p>GUIDANCE WITHDRAWAL — Management explicitly removes a previously announced forecast.</p>
+    <p>UNCERTAIN — The source does not establish the required information.</p>
+    <p>If a date, currency, range, or accounting definition is not stated, leave it unknown. Do not guess.</p>
+  </div>
   <form id="review" method="post" action="/save">
     <input type="hidden" name="token" value="{safe_text(token)}">
     <input type="hidden" name="index" value="{index}">
@@ -72,26 +83,35 @@ pre {{ white-space: pre-wrap; }}
     <h3>2. What is the guidance action?</h3>
     <label>Action
       <select name="action">
+        <option value="UNKNOWN" selected>Unknown</option>
         <option value="CURRENT">Current forecast</option>
         <option value="RAISED">Raised forecast</option>
         <option value="LOWERED">Lowered forecast</option>
         <option value="REAFFIRMED">Reaffirmed forecast</option>
         <option value="PREVIOUS_ONLY">Previous forecast only</option>
         <option value="WITHDRAWN">Withdrawn</option>
-        <option value="UNKNOWN">Unknown</option>
       </select>
     </label>
     <h3>3. What fiscal year does it refer to?</h3>
     <label>Fiscal year <input name="fiscal_year"></label>
-    <label>Optional period-end date <input name="period_end" placeholder="YYYY-MM-DD"></label>
-    <label><input type="checkbox" name="fiscal_unknown" value="YES"> Unknown</label>
+    <label>Fiscal period end <input name="period_end" placeholder="YYYY-MM-DD"></label>
+    <label><input type="checkbox" name="period_unknown" value="YES"> Period end unknown</label>
+    <label><input type="checkbox" name="fiscal_unknown" value="YES"> Fiscal year unknown</label>
+    <label>Fiscal evidence
+      <select name="fiscal_evidence">
+        <option value="UNKNOWN" selected>Unknown</option>
+        <option value="EXPLICIT">Explicitly stated in the filing</option>
+        <option value="INFERRED">Inferred, not explicitly stated</option>
+      </select>
+    </label>
     <h3>4. Revenue details, when applicable</h3>
     <label>Low estimate <input name="revenue_low"></label>
     <label>High estimate <input name="revenue_high"></label>
     <label>Point estimate <input name="revenue_point"></label>
-    <label>Currency <input name="revenue_currency"></label>
+    <label>Currency <input name="revenue_currency" placeholder="Leave blank if unknown"></label>
     <label>Units
       <select name="revenue_unit">
+        <option value="UNKNOWN" selected>Unknown</option>
         <option value="ACTUAL">actual</option>
         <option value="THOUSAND">thousands</option>
         <option value="MILLION">millions</option>
@@ -100,37 +120,53 @@ pre {{ white-space: pre-wrap; }}
     </label>
     <label>Scope
       <select name="revenue_scope">
+        <option value="UNKNOWN" selected>Unknown</option>
         <option value="CONSOLIDATED">Consolidated</option>
         <option value="SEGMENT">Segment</option>
-        <option value="UNKNOWN">Unknown</option>
       </select>
     </label>
-    <label><input type="checkbox" name="revenue_unknown" value="YES"> Unknown</label>
+    <label><input type="checkbox" name="revenue_unknown" value="YES"> Revenue details unknown</label>
     <h3>5. EPS details, when applicable</h3>
     <label>Low estimate <input name="eps_low"></label>
     <label>High estimate <input name="eps_high"></label>
     <label>Point estimate <input name="eps_point"></label>
     <label>Accounting basis
       <select name="eps_basis">
+        <option value="UNKNOWN" selected>Unknown</option>
         <option value="GAAP">GAAP</option>
         <option value="ADJUSTED">Adjusted</option>
         <option value="NON_GAAP">Non-GAAP</option>
-        <option value="UNSPECIFIED">Unspecified</option>
       </select>
     </label>
     <label>Share basis
       <select name="eps_share">
+        <option value="UNKNOWN" selected>Unknown</option>
         <option value="DILUTED">Diluted</option>
         <option value="BASIC">Basic</option>
-        <option value="UNSPECIFIED">Unspecified</option>
       </select>
     </label>
-    <label>Currency <input name="eps_currency"></label>
-    <h3>6. Optional notes</h3>
+    <label>EPS scope
+      <select name="eps_scope">
+        <option value="UNKNOWN" selected>Unknown</option>
+        <option value="CONSOLIDATED">Consolidated</option>
+        <option value="SEGMENT">Segment</option>
+      </select>
+    </label>
+    <label>Currency <input name="eps_currency" placeholder="Leave blank if unknown"></label>
+    <label><input type="checkbox" name="eps_unknown" value="YES"> EPS details unknown</label>
+    <h3>6. Numerical evidence</h3>
+    <label>Is the numerical forecast stated clearly enough to record?
+      <select name="numeric_sufficient">
+        <option value="UNKNOWN" selected>Unknown</option>
+        <option value="YES">Yes</option>
+        <option value="NO">No</option>
+      </select>
+    </label>
+    <h3>7. Optional notes</h3>
     <label>Notes <textarea name="notes" rows="3"></textarea></label>
     <label><input type="checkbox" name="confirm" value="YES"> I confirm this locked answer</label>
     <p>
-      <button name="status" value="LOCKED">Save and next</button>
+      <button class="primary" name="status" value="LOCKED">Save and next</button>
       <button name="status" value="DRAFT">Save draft</button>
       <button name="status" value="UNCERTAIN">Skip / uncertain</button>
     </p>
