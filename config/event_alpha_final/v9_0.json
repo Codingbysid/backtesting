@@ -1,0 +1,69 @@
+{
+  "strategy_id": "EVENT_ALPHA_V9_0_FINAL",
+  "strategy_version": "1.0.0",
+  "research_reference": "V9_0",
+  "mode": "PAPER_ONLY",
+  "enabled": true,
+  "real_money_enabled": false,
+  "broker_execution_enabled": false,
+  "initial_capital": 100000.0,
+  "base_currency": "USD",
+  "universe": "FROZEN_V9_121_EQUITIES",
+  "data_quality": "SURVIVOR_UNIVERSE",
+  "equity_sleeves": {
+    "S1": {
+      "name": "Form 4 insider purchase clusters",
+      "hold_sessions": 60
+    },
+    "S2": {
+      "name": "Sector-volatility-adjusted earnings reaction",
+      "hold_sessions": 20,
+      "sector_excess_vol_multiplier": 1.5
+    },
+    "S4": {
+      "name": "Momentum pullback",
+      "hold_sessions": 20
+    }
+  },
+  "defensive_etfs": [
+    "TLT",
+    "IEF",
+    "GLD",
+    "DBC",
+    "UUP"
+  ],
+  "allocation": {
+    "method": "EQUAL_RISK",
+    "mode": "combination",
+    "lookback_sessions": 63,
+    "minimum_observations": 20,
+    "extra_lag": 1,
+    "annual_volatility_target": 0.08,
+    "maximum_gross_exposure": 1.0,
+    "allow_leverage": false,
+    "allow_borrowing": false
+  },
+  "costs": {
+    "equity_one_way_bps": 15.0,
+    "etf_one_way_bps": 5.0
+  },
+  "cash": {
+    "enabled": true,
+    "source": "TREASURY_COUPON_EQUIVALENT",
+    "annual_haircut": 0.005,
+    "minimum_annual_rate": 0.0,
+    "day_count": "ACT_ACT"
+  },
+  "execution": {
+    "calendar": "XNYS",
+    "timezone": "America/New_York",
+    "fill": "NEXT_ELIGIBLE_OPEN",
+    "fractional_shares": true,
+    "terminal_liquidation": false
+  },
+  "research": {
+    "cagr_optimization": false,
+    "parameter_search": false,
+    "alternative_books": false
+  }
+}
