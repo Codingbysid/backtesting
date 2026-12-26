@@ -2,11 +2,40 @@
   "timezone": "America/New_York",
   "calendar": "XNYS",
   "enabled": false,
+  "function_name": "event-alpha-v9-final-paper",
   "phases": [
-    {"name": "opening-settlement", "local_time": "09:45", "phase": "settle"},
-    {"name": "retry-settlement", "local_time": "10:15", "phase": "settle"},
-    {"name": "post-close-decision", "local_time": "16:35", "phase": "daily"},
-    {"name": "eod-reconcile", "local_time": "17:00", "phase": "reconcile"}
+    {
+      "name": "event-alpha-v9-final-settle-0945",
+      "cron": "cron(45 9 ? * MON-FRI *)",
+      "local_time": "09:45",
+      "phase": "settle",
+      "state": "DISABLED",
+      "description": "Opening settlement on XNYS sessions (skips holidays; handles DST via America/New_York)"
+    },
+    {
+      "name": "event-alpha-v9-final-settle-retry-1015",
+      "cron": "cron(15 10 ? * MON-FRI *)",
+      "local_time": "10:15",
+      "phase": "settle",
+      "state": "DISABLED",
+      "description": "Settlement retry for delayed opening prices (idempotent via single-writer lock)"
+    },
+    {
+      "name": "event-alpha-v9-final-daily-1635",
+      "cron": "cron(35 16 ? * MON-FRI *)",
+      "local_time": "16:35",
+      "phase": "daily",
+      "state": "DISABLED",
+      "description": "Data update and next-session pre-open decision generation"
+    },
+    {
+      "name": "event-alpha-v9-final-reconcile-1700",
+      "cron": "cron(0 17 ? * MON-FRI *)",
+      "local_time": "17:00",
+      "phase": "reconcile",
+      "state": "DISABLED",
+      "description": "End-of-day reconciliation and local operational reporting"
+    }
   ],
-  "notes": "Skip non-trading sessions with the XNYS calendar. Early closes still use America/New_York local times. Do not convert these to a fixed UTC cron across daylight-saving transitions. Schedules remain disabled."
+  "notes": "Skip non-trading sessions with the XNYS calendar. Early closes use America/New_York local times. Single-writer lock prevents duplicate concurrent invocations. Schedules remain DISABLED until explicit --enable-schedules."
 }

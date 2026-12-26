@@ -11,6 +11,12 @@
       ]
     },
     {
+      "Sid": "EventAlphaWriterLockRelease",
+      "Effect": "Allow",
+      "Action": ["s3:DeleteObject"],
+      "Resource": "arn:aws:s3:::EVENT_ALPHA_BUCKET/event-alpha-v9-final/locks/*"
+    },
+    {
       "Sid": "EventAlphaLogs",
       "Effect": "Allow",
       "Action": ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents"],
