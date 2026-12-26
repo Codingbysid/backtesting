@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 from src.event_alpha_final.config import ACCOUNT_ID
 from src.event_alpha_final.execution import utc_now_iso
 
-ENGINE_VERSION = "1.0.2"
+ENGINE_VERSION = "1.0.4"
 ET = ZoneInfo("America/New_York")
 
 REVISION_SCHEMA = """

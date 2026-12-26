@@ -12,8 +12,153 @@ from src.event_alpha_final.account import combination_target
 from src.event_alpha_final.accounting import complete_target_weights
 from src.event_alpha_final.allocation import calculate_allocation
 from src.event_alpha_final.execution import next_session, xnys_calendar
+import numpy as np
 
 CFG = EventAlphaConfig()
+VOL_LOOKBACK = 20
+VOL_MIN_OBS = 8
+
+
+def _causal_forecast_vol(history: list[float], lookback: int = VOL_LOOKBACK, min_obs: int = VOL_MIN_OBS) -> float:
+    if len(history) < min_obs:
+        return float("nan")
+    window = np.asarray(history[-lookback:], dtype=float)
+    return float(np.std(window, ddof=1) * np.sqrt(252.0))
+
+
+def independent_causal_scale_series(
+    events,
+    opens: pd.DataFrame,
+    calendar: pd.DatetimeIndex,
+    vol_target: float = 0.08,
+    lookback: int = VOL_LOOKBACK,
+    min_obs: int = VOL_MIN_OBS,
+) -> pd.DataFrame:
+    """Independently reconstruct equity volatility scale without precomputed replay outputs.
+
+    Returns a DataFrame indexed by `calendar` with:
+      - canonical_scale: uses open-to-open returns up to opens[i] (historical CANONICAL_REPLAY)
+      - preopen_scale:   uses open-to-open returns up to opens[i-1] ONLY (strictly PREOPEN_FIXED)
+      - postopen_scale:  same value as canonical_scale, flagged observable only after opens[i]
+      - active_lots:     number of active funded lots at session i
+      - has_entry:       True if >= 1 lot enters at session i
+      - has_exit:        True if >= 1 lot exits at session i
+    """
+    calendar = pd.DatetimeIndex(calendar).sort_values().unique()
+    eq_cols = [t for t in EQUITY_UNIVERSE if t in opens.columns]
+    eq_opens = opens.reindex(calendar)[eq_cols]
+    lots, extended, _ = plan_lots(events, eq_opens, calendar)
+    by_entry: dict[int, list[dict]] = {}
+    for lot in lots:
+        by_entry.setdefault(int(lot["entry_idx"]), []).append(lot)
+
+    active: dict[str, dict] = {}
+    locked: dict[str, float] = {}
+    unscaled_hist: list[float] = []
+    n = len(calendar)
+    rows = []
+
+    for i, dt in enumerate(calendar):
+        # Mirror replay_lots exit semantics: exit if i >= exit_idx or last bar
+        exiting = []
+        for tid, lot in active.items():
+            exit_session = lot.get("exit_session")
+            if exit_session is not None:
+                exit_pos = extended.searchsorted(pd.Timestamp(exit_session))
+            else:
+                exit_pos = int(lot["entry_idx"]) + (60 if "S1" in lot["sleeve"] or "form4" in lot["sleeve"] else 20)
+            if i >= exit_pos or i == n - 1:
+                exiting.append(tid)
+        for tid in exiting:
+            active.pop(tid, None)
+            locked.pop(tid, None)
+
+        entered = 0
+        if i < n - 1:
+            for lot in by_entry.get(i, []):
+                weight = min(CFG.max_position_weight, float(lot["base_weight"]))
+                if weight <= 1e-6:
+                    continue
+                active[lot["trade_id"]] = lot
+                locked[lot["trade_id"]] = weight
+                entered += 1
+
+        # Pre-open scale uses returns completed strictly BEFORE opens[i] (i.e. ending at opens[i-1]).
+        preopen_hist = unscaled_hist[:-1] if len(unscaled_hist) >= 1 else []
+        preopen_vol = _causal_forecast_vol(preopen_hist, lookback=lookback, min_obs=min_obs)
+        preopen_scale = min(1.0, vol_target / preopen_vol) if (np.isfinite(preopen_vol) and preopen_vol > 1e-8) else 1.0
+
+        # Canonical/post-open scale includes raw_bar[i-1], which needs opens[i] / opens[i-1] - 1.
+        canon_vol = _causal_forecast_vol(unscaled_hist, lookback=lookback, min_obs=min_obs)
+        canon_scale = min(1.0, vol_target / canon_vol) if (np.isfinite(canon_vol) and canon_vol > 1e-8) else 1.0
+
+        raw_bar = 0.0
+        if i < n - 1:
+            for tid, lot in active.items():
+                tk = lot["ticker"]
+                o0 = float(eq_opens.at[calendar[i], tk])
+                o1 = float(eq_opens.at[calendar[i + 1], tk])
+                r = (o1 / o0 - 1.0) if (np.isfinite(o0) and o0 > 0 and np.isfinite(o1) and o1 > 0) else 0.0
+                raw_bar += locked.get(tid, 0.0) * r
+        unscaled_hist.append(raw_bar)
+
+        rows.append({
+            "session": dt,
+            "canonical_scale": float(canon_scale),
+            "preopen_scale": float(preopen_scale),
+            "postopen_scale": float(canon_scale),
+            "active_lots": int(len(active)),
+            "has_entry": bool(entered > 0),
+            "has_exit": bool(len(exiting) > 0),
+        })
+
+    return pd.DataFrame(rows).set_index("session")
+
+
+def compare_volatility_scales(
+    precomputed_scale: pd.Series,
+    recon_df: pd.DataFrame,
+    etf_exec_dates: set[pd.Timestamp] | None = None,
+    min_sessions: int = 30,
+) -> pd.DataFrame:
+    """Compare precomputed, causally reconstructed, pre-open, and post-open scales across regimes."""
+    etf_exec_dates = etf_exec_dates or set()
+    df = recon_df.copy()
+    df["precomputed_scale"] = precomputed_scale.reindex(df.index).astype(float)
+    df["diff_canon_vs_precomp"] = (df["canonical_scale"] - df["precomputed_scale"]).abs()
+    df["diff_preopen_vs_canon"] = (df["preopen_scale"] - df["canonical_scale"]).abs()
+    df["is_etf_rebal"] = df.index.isin(etf_exec_dates)
+    df["is_vol_spike"] = df["diff_preopen_vs_canon"] > 0.01
+    # Holiday-shortened week: ISO week has < 5 sessions
+    iso = df.index.isocalendar()
+    week_counts = pd.Series(1, index=df.index).groupby([iso.year, iso.week]).transform("sum")
+    df["is_holiday_week"] = week_counts < 5
+    df["is_cash_only"] = df["active_lots"] == 0
+
+    chosen: list[pd.Timestamp] = []
+    for mask_col in ("is_etf_rebal", "has_entry", "has_exit", "is_vol_spike", "is_holiday_week", "is_cash_only"):
+        cands = df.index[df[mask_col]].tolist()
+        for dt in cands[-8:]:
+            if dt not in chosen:
+                chosen.append(dt)
+    if len(chosen) < min_sessions:
+        for dt in df.index[-min_sessions * 2:]:
+            if dt not in chosen:
+                chosen.append(dt)
+            if len(chosen) >= min_sessions:
+                break
+    chosen = sorted(chosen)
+    sub = df.loc[chosen].copy()
+
+    def _classify(row) -> str:
+        if row["diff_canon_vs_precomp"] > 1e-9:
+            return "IMPLEMENTATION_DEFECT"
+        if row["diff_preopen_vs_canon"] > 1e-12:
+            return "EXECUTION_ASSUMPTION_DIFFERENCE"
+        return "IDENTICAL"
+
+    sub["classification"] = sub.apply(_classify, axis=1)
+    return sub
 
 
 def eligible_session(signal_date, calendar):

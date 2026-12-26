@@ -24,9 +24,10 @@ from src.event_alpha_v8.etf import ORIGINAL_ETFS
 from src.event_alpha_final.account import PaperAccount, combination_target
 from src.event_alpha_final.allocation import calculate_allocation
 from src.event_alpha_final.config import ACCOUNT_ID, CCFA_DB, DB_PATH, LOCK_PATH, OUT_DIR, config_hash, load_config
-from src.event_alpha_final.decisions import persist_versioned_decision
+from src.event_alpha_final.decisions import ENGINE_VERSION, execution_cutoff_passed, persist_versioned_decision
 from src.event_alpha_final.engine import process_completed_sessions, settle_session
-from src.event_alpha_final.provenance import decision_input_hash
+from src.event_alpha_final.monitoring import build_daily_operational_summary
+from src.event_alpha_final.provenance import build_preopen_provenance, decision_input_hash
 from src.event_alpha_final.readiness import DataReadiness, accounting_readiness, decision_readiness
 from src.event_alpha_final.targets import build_next_execution_targets
 from src.event_alpha_final.dashboard import write_dashboard
@@ -42,7 +43,7 @@ from src.event_alpha_final.data import (
 from src.event_alpha_final.defensive import defensive_targets
 from src.event_alpha_final.execution import is_session, market_phase, next_session, to_ist, utc_now_iso, xnys_calendar
 from src.event_alpha_final.health import blocks_new_risk, collect_alerts
-from src.event_alpha_final.ledger import backup_database, connect_database, deterministic_id, process_lock
+from src.event_alpha_final.ledger import backup_database, connect_database, deterministic_id, process_lock, record_execution_adjustment
 from src.event_alpha_final.metrics import forward_metrics
 from src.event_alpha_final.reconciliation import reconcile_nav, run_parity, write_parity_report
 from src.event_alpha_final.reference import reproduce, write_reproduction_report
@@ -236,6 +237,7 @@ def phase_status():
 def phase_dashboard():
     snap = account_snapshot()
     path = write_dashboard(snap)
+    build_daily_operational_summary(snap, out_path=OUT_DIR / "operational_summary.json")
     print(path)
     return path
 
@@ -351,7 +353,23 @@ def _created_before_open(created_utc, session):
     return created.tz_convert("America/New_York") < open_ts
 
 
+def _preopen_scale(inputs, next_exec):
+    """Return strictly pre-open causal equity scale using returns ending before next_exec.
+
+    Unlike CANONICAL_REPLAY (which uses opens[next_exec] to compute scale[next_exec]),
+    FORWARD_PAPER PREOPEN_FIXED uses only returns completed through the prior open.
+    """
+    series = inputs.get("scale_series")
+    if series is None or series.empty:
+        return 1.0
+    prior = series.loc[series.index < pd.Timestamp(next_exec)].dropna()
+    if prior.empty:
+        return 1.0
+    return float(prior.iloc[-1])
+
+
 def _execution_scale(inputs, session):
+    """Canonical/post-open scale (audit comparison & CANONICAL_REPLAY only)."""
     session = pd.Timestamp(session)
     series = inputs.get("scale_series")
     if series is not None and session in series.index and pd.notna(series.loc[session]):
@@ -359,14 +377,26 @@ def _execution_scale(inputs, session):
     return float(inputs["scale"])
 
 
+def _latest_input_timestamp(inputs):
+    """Return timezone-aware UTC timestamp of the latest completed session close."""
+    last_day = pd.Timestamp(inputs["calendar"][-1]).normalize()
+    et_close = last_day.tz_localize("America/New_York") + pd.Timedelta(hours=16)
+    return et_close.tz_convert("UTC").to_pydatetime()
+
+
 def refresh_pending_execution_targets(conn, account, session):
-    """Apply the execution-session scale once that open is known. Does not use a future close."""
+    """Audit post-open scale against immutable pending pre-open orders.
+
+    NEVER mutates orders.target_weight, blocked orders, or filled orders.
+    Any post-open difference is appended to `execution_adjustments` with
+    explicit observation, calculation, and next-eligible timestamps.
+    """
     session = pd.Timestamp(session)
-    pending = conn.execute(
-        "SELECT COUNT(*) FROM orders WHERE status='PENDING' AND execution_session=?",
+    rows = conn.execute(
+        "SELECT * FROM orders WHERE status='PENDING' AND execution_session=?",
         (str(session.date()),),
-    ).fetchone()[0]
-    if not pending:
+    ).fetchall()
+    if not rows:
         return 0
     inputs = _build_forward_inputs()
     calendar = pd.DatetimeIndex(inputs["calendar"])
@@ -391,14 +421,48 @@ def refresh_pending_execution_targets(conn, account, session):
         existing,
         cold_start=True,
     )
-    updated = 0
-    for ticker, weight in built["targets"].items():
-        cur = conn.execute(
-            "UPDATE orders SET target_weight=? WHERE status='PENDING' AND execution_session=? AND ticker=?",
-            (float(weight), str(session.date()), ticker),
-        )
-        updated += cur.rowcount
-    return updated
+    open_utc = (
+        pd.Timestamp(session.date()).tz_localize("America/New_York")
+        + pd.Timedelta(hours=9, minutes=30)
+    ).tz_convert("UTC").isoformat()
+    calc_utc = utc_now_iso()
+    next_cal = xnys_calendar(session, session + pd.Timedelta(days=10))
+    nxt_exec = next_session(next_cal, session)
+    eligible_after_utc = (
+        (pd.Timestamp(nxt_exec.date()).tz_localize("America/New_York") + pd.Timedelta(hours=9, minutes=30))
+        .tz_convert("UTC")
+        .isoformat()
+        if nxt_exec is not None
+        else open_utc
+    )
+    adj_hash = decision_input_hash(
+        inputs,
+        account,
+        existing,
+        {"audit_session": str(session.date()), "mode": "POST_OPEN_SCALE_AUDIT"},
+    )
+    recorded = 0
+    for row in rows:
+        ticker = str(row["ticker"])
+        orig_w = float(row["target_weight"] or 0.0)
+        post_w = float(built["targets"].get(ticker, orig_w))
+        if abs(post_w - orig_w) > 1e-12:
+            _, inserted = record_execution_adjustment(
+                conn,
+                order_id=str(row["order_id"]),
+                decision_id=str(row["decision_id"]),
+                original_target_weight=orig_w,
+                executable_target_weight=post_w,
+                observed_utc=open_utc,
+                calculated_utc=calc_utc,
+                execution_eligible_after_utc=eligible_after_utc,
+                input_hash=adj_hash,
+                reason="POST_OPEN_SCALE_AUDIT_ONLY",
+                created_utc=calc_utc,
+            )
+            if inserted:
+                recorded += 1
+    return recorded
 
 
 def settle_available_orders(conn, account):
@@ -540,7 +604,7 @@ def phase_daily(dry_run=False, db_path=None):
                     inputs["equity_returns"].reindex(calendar).fillna(0.0),
                     inputs.get("share_returns", pd.Series(0.0, index=calendar)),
                     inputs["closes_full"],
-                    _execution_scale(inputs, next_exec) if pd.Timestamp(next_exec) in inputs["calendar"] else inputs["scale"],
+                    _preopen_scale(inputs, next_exec),
                     last_data,
                     next_exec,
                     activation,
@@ -548,6 +612,12 @@ def phase_daily(dry_run=False, db_path=None):
                     cold_start=True,
                 )
                 target = built["targets"]
+                prov = build_preopen_provenance(
+                    decision_utc=min(_now(), (pd.Timestamp(execution_session).tz_localize("America/New_York") + pd.Timedelta(hours=9, minutes=29)).tz_convert("UTC").to_pydatetime()),
+                    latest_input_utc=_latest_input_timestamp(inputs),
+                    execution_session=execution_session,
+                ) if not execution_cutoff_passed(execution_session, now=_now()) else None
+                _ = prov
             elif not decision_gate["ready"]:
                 status_block = "DATA_BLOCKED"
             input_hash = decision_input_hash(
@@ -630,11 +700,34 @@ def phase_reconcile():
     return result
 
 
-def phase_refresh_decision(db_path=None):
+def _manifest_data_status():
+    """Read current persisted data manifests for readiness checks (no network)."""
+    fresh = data_freshness()
+    return {
+        "prices": {"status": fresh.get("price_status", "UNKNOWN")},
+        "rates": {"status": fresh.get("rate_status", "UNKNOWN")},
+        "filings": {"status": fresh.get("sec_status", "UNKNOWN")},
+        "status": "DATA_BLOCKED" if "DATA_BLOCKED" in {fresh.get("price_status"), fresh.get("rate_status"), fresh.get("sec_status")} else "OK",
+    }
+
+
+def _reconcile_conn(conn, account):
+    nav = pd.read_sql_query("SELECT * FROM daily_nav ORDER BY session", conn)
+    if nav.empty:
+        return True
+    last = nav.iloc[-1]
+    recon = reconcile_nav(last["cash"], last["equity_value"], last["etf_value"], last["closing_nav"])
+    return bool(recon["reconciled"])
+
+
+def phase_refresh_decision(db_path=None, data_status=None, now=None):
+    """Generate/refresh pending next-open decision using identical readiness & causality gates as phase_daily."""
     cfg = load_config()
     digest = config_hash(cfg)
     require_reproduction()
     target_db = Path(db_path) if db_path is not None else DB_PATH
+    effective_data = data_status if data_status is not None else _manifest_data_status()
+    decision_now = _now() if now is None else now
     with process_lock(LOCK_PATH):
         conn = connect_database(target_db)
         try:
@@ -643,13 +736,41 @@ def phase_refresh_decision(db_path=None):
                 raise RuntimeError("Account is not initialized")
             if account["config_hash"] != digest:
                 raise RuntimeError("Configuration hash mismatch blocks new execution")
+            reconciled = _reconcile_conn(conn, account)
+            if not reconciled:
+                raise RuntimeError("RECONCILIATION_FAILED: account NAV does not reconcile")
+            readiness = _readiness_from_manifests(True, reconciled, effective_data)
+            gate = decision_readiness(readiness)
+            if not gate["ready"]:
+                raise RuntimeError(f"DATA_BLOCKED: missing readiness gates {gate['missing']}")
             inputs = _build_forward_inputs()
             calendar = inputs["calendar"]
-            last_data = pd.Timestamp(calendar[-1])
+            last_data = pd.Timestamp(calendar[-1]).normalize()
+            now_et = pd.Timestamp(decision_now)
+            if now_et.tzinfo is None:
+                now_et = now_et.tz_localize("UTC")
+            now_et = now_et.tz_convert("America/New_York")
+            recent_cal = xnys_calendar(now_et.tz_localize(None).normalize() - pd.Timedelta(days=14), now_et.tz_localize(None).normalize())
+            if len(recent_cal):
+                latest_expected = pd.Timestamp(recent_cal[-1]).normalize()
+                if latest_expected == now_et.tz_localize(None).normalize() and now_et.hour < 16 and len(recent_cal) >= 2:
+                    latest_expected = pd.Timestamp(recent_cal[-2]).normalize()
+                if last_data < latest_expected:
+                    raise RuntimeError(f"DATA_BLOCKED: stale market data (last={last_data.date()}, expected>={latest_expected.date()})")
             activation = _activation_date(account)
             next_exec = next_session(xnys_calendar(last_data, last_data + pd.Timedelta(days=10)), last_data)
             if next_exec is None:
                 raise RuntimeError("No next eligible execution session")
+            exec_session = str(pd.Timestamp(next_exec).date())
+            if pd.Timestamp(exec_session) <= activation:
+                raise RuntimeError("Execution session is not after account activation")
+            if execution_cutoff_passed(exec_session, now=decision_now):
+                raise RuntimeError(f"Execution cutoff has passed for {exec_session}")
+            prov = build_preopen_provenance(
+                decision_utc=decision_now,
+                latest_input_utc=_latest_input_timestamp(inputs),
+                execution_session=exec_session,
+            )
             existing = {p["ticker"]: p["shares"] for p in _load_positions(conn)}
             built = build_next_execution_targets(
                 inputs["events"],
@@ -657,28 +778,40 @@ def phase_refresh_decision(db_path=None):
                 inputs["equity_returns"].reindex(calendar).fillna(0.0),
                 inputs["share_returns"].reindex(calendar).fillna(0.0),
                 inputs["closes_full"],
-                _execution_scale(inputs, next_exec) if pd.Timestamp(next_exec) in inputs["calendar"] else inputs["scale"],
+                _preopen_scale(inputs, next_exec),
                 last_data,
                 next_exec,
                 activation,
                 existing,
                 cold_start=True,
             )
+            gross = float(sum(max(0.0, float(v)) for v in built["targets"].values()))
+            if gross > 1.0 + 1e-8:
+                raise RuntimeError(f"Gross exposure {gross:.6f} exceeds 100% cap")
             input_hash = decision_input_hash(
                 inputs,
                 account,
                 existing,
-                {"decision_session": str(last_data.date()), "execution_session": str(pd.Timestamp(next_exec).date())},
+                {"decision_session": str(last_data.date()), "execution_session": exec_session},
             )
             result = persist_versioned_decision(
                 conn,
                 decision_session=str(last_data.date()),
-                execution_session=str(pd.Timestamp(next_exec).date()),
+                execution_session=exec_session,
                 config_hash=digest,
                 input_hash=input_hash,
                 targets=built["targets"],
-                diagnostics={"allocation": built["allocation"].to_dict(), "engine": "1.0.2"},
+                diagnostics={
+                    "allocation": built["allocation"].to_dict(),
+                    "engine": ENGINE_VERSION,
+                    "execution_mode": prov.execution_mode,
+                    "preopen_scale": _preopen_scale(inputs, next_exec),
+                    "latest_input_utc": prov.latest_input_utc.isoformat(),
+                    "decision_utc": prov.decision_utc.isoformat(),
+                    "intended_open_utc": prov.intended_open_utc.isoformat(),
+                },
                 reason="refresh_decision",
+                now=decision_now,
             )
             conn.commit()
         finally:
@@ -688,7 +821,8 @@ def phase_refresh_decision(db_path=None):
         "revision": result["revision"],
         "idempotent": result["idempotent"],
         "order_count": len(result["orders"]),
-        "execution_session": str(pd.Timestamp(next_exec).date()),
+        "execution_session": exec_session,
+        "execution_mode": prov.execution_mode,
         "pending": [
             {"ticker": row["ticker"], "weight": row["target_weight"], "status": row["status"], "order_id": row["order_id"]}
             for row in result["orders"]

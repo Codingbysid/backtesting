@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from datetime import datetime
 import hashlib
 from pathlib import Path
 
@@ -11,6 +13,72 @@ from src.event_alpha.config import EQUITY_UNIVERSE
 from src.event_alpha_final.config import LIVE_DIR, config_hash, load_config
 from src.event_alpha_final.decisions import ENGINE_VERSION, stable_hash
 from src.event_alpha_v8.etf import ORIGINAL_ETFS
+
+CANONICAL_REPLAY = "CANONICAL_REPLAY"
+FORWARD_PAPER = "FORWARD_PAPER"
+
+
+@dataclass(frozen=True)
+class ExecutionProvenance:
+    decision_utc: datetime
+    latest_input_utc: datetime
+    intended_open_utc: datetime
+    fill_price_utc: datetime
+    execution_mode: str
+
+
+def validate_execution_timing(record: ExecutionProvenance) -> bool:
+    timestamps = (
+        record.decision_utc,
+        record.latest_input_utc,
+        record.intended_open_utc,
+        record.fill_price_utc,
+    )
+
+    if any(t.tzinfo is None for t in timestamps):
+        raise ValueError("Timezone-aware timestamps required")
+
+    if record.latest_input_utc > record.decision_utc:
+        raise ValueError("Future information detected")
+
+    if record.decision_utc > record.fill_price_utc:
+        raise ValueError("Retroactive fill prohibited")
+
+    if record.execution_mode == "PREOPEN_FIXED":
+        if record.decision_utc >= record.intended_open_utc:
+            raise ValueError("Missed opening cutoff")
+
+    if record.execution_mode == "POST_OPEN":
+        if record.fill_price_utc <= record.decision_utc:
+            raise ValueError("Post-open decision requires a later price")
+
+    return True
+
+
+def build_preopen_provenance(
+    decision_utc: datetime,
+    latest_input_utc: datetime,
+    execution_session: str,
+) -> ExecutionProvenance:
+    """Build and validate PREOPEN_FIXED provenance for forward paper decisions."""
+    from zoneinfo import ZoneInfo
+
+    et = ZoneInfo("America/New_York")
+    utc = ZoneInfo("UTC")
+    intended_open = (
+        datetime.fromisoformat(f"{execution_session}T09:30:00")
+        .replace(tzinfo=et)
+        .astimezone(utc)
+    )
+    record = ExecutionProvenance(
+        decision_utc=decision_utc.astimezone(utc) if decision_utc.tzinfo else decision_utc,
+        latest_input_utc=latest_input_utc.astimezone(utc) if latest_input_utc.tzinfo else latest_input_utc,
+        intended_open_utc=intended_open,
+        fill_price_utc=intended_open,
+        execution_mode="PREOPEN_FIXED",
+    )
+    validate_execution_timing(record)
+    return record
 
 
 def file_sha256(path: Path) -> str | None:

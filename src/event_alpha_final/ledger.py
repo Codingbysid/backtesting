@@ -179,6 +179,21 @@ CREATE TABLE IF NOT EXISTS cash_intervals (
     recorded_utc TEXT NOT NULL,
     UNIQUE(start_session, end_session)
 );
+
+CREATE TABLE IF NOT EXISTS execution_adjustments (
+    adjustment_id TEXT PRIMARY KEY,
+    order_id TEXT NOT NULL,
+    decision_id TEXT NOT NULL,
+    original_target_weight REAL NOT NULL,
+    executable_target_weight REAL NOT NULL,
+    observed_utc TEXT NOT NULL,
+    calculated_utc TEXT NOT NULL,
+    execution_eligible_after_utc TEXT NOT NULL,
+    input_hash TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    created_utc TEXT NOT NULL,
+    UNIQUE(order_id, input_hash)
+);
 """
 
 
@@ -207,6 +222,71 @@ def migrate(connection):
         )
         """
     )
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS execution_adjustments (
+            adjustment_id TEXT PRIMARY KEY,
+            order_id TEXT NOT NULL,
+            decision_id TEXT NOT NULL,
+            original_target_weight REAL NOT NULL,
+            executable_target_weight REAL NOT NULL,
+            observed_utc TEXT NOT NULL,
+            calculated_utc TEXT NOT NULL,
+            execution_eligible_after_utc TEXT NOT NULL,
+            input_hash TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            created_utc TEXT NOT NULL,
+            UNIQUE(order_id, input_hash)
+        )
+        """
+    )
+
+
+def record_execution_adjustment(
+    connection,
+    *,
+    order_id: str,
+    decision_id: str,
+    original_target_weight: float,
+    executable_target_weight: float,
+    observed_utc: str,
+    calculated_utc: str,
+    execution_eligible_after_utc: str,
+    input_hash: str,
+    reason: str,
+    created_utc: str,
+) -> tuple[str, bool]:
+    """Append an immutable execution adjustment record without mutating the order row.
+
+    Returns (adjustment_id, inserted_flag). Blocked and filled orders cannot receive adjustments.
+    """
+    row = connection.execute("SELECT status FROM orders WHERE order_id=?", (order_id,)).fetchone()
+    if row is None:
+        raise ValueError(f"Unknown order_id: {order_id}")
+    if row["status"] in {"BLOCKED_AUDIT", "FILLED", "REJECTED_LATE"}:
+        raise ValueError(f"Refusing to adjust immutable order with status={row['status']}")
+    adjustment_id = deterministic_id("exec_adj", order_id, input_hash)
+    cur = connection.execute(
+        """INSERT OR IGNORE INTO execution_adjustments(
+            adjustment_id, order_id, decision_id, original_target_weight,
+            executable_target_weight, observed_utc, calculated_utc,
+            execution_eligible_after_utc, input_hash, reason, created_utc
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+        (
+            adjustment_id,
+            order_id,
+            decision_id,
+            float(original_target_weight),
+            float(executable_target_weight),
+            str(observed_utc),
+            str(calculated_utc),
+            str(execution_eligible_after_utc),
+            str(input_hash),
+            str(reason),
+            str(created_utc),
+        ),
+    )
+    return adjustment_id, cur.rowcount > 0
 
 
 def deterministic_id(*parts):
