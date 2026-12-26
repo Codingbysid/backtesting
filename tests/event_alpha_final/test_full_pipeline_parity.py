@@ -11,6 +11,7 @@ import pandas as pd
 from src.event_alpha_v7.benchmark import load_inputs
 from src.event_alpha_v71.data import load_full_etf_history
 from src.event_alpha_v81.inputs import load_research_inputs
+from src.event_alpha_v8.etf import ORIGINAL_ETFS
 from src.event_alpha_v9.run import build_specs, simulate
 from src.event_alpha_final.decisions import persist_versioned_decision
 from src.event_alpha_final.engine import settle_session
@@ -82,6 +83,18 @@ def test_full_pipeline_matched_state():
         "share_returns": research["share_returns"],
     }
     planned = plan_lots(generated["events"], research["panels"]["open"][[c for c in research["panels"]["open"].columns if c in set(__import__('src.event_alpha.config', fromlist=['EQUITY_UNIVERSE']).EQUITY_UNIVERSE)]], research["calendar"])
+    research_funded = {
+        (str(lot.sleeve), str(lot.ticker), str(pd.Timestamp(research["calendar"][int(lot.entry_idx)]).date()))
+        for lot in research["plans"]
+    }
+    forward_trades = planned[2]["trades"]
+    forward_funded = set()
+    if forward_trades is not None and not forward_trades.empty:
+        forward_funded = {
+            (str(row.sleeve), str(row.ticker), str(pd.Timestamp(row.entry_date).date()))
+            for row in forward_trades.itertuples(index=False)
+        }
+    assert research_funded == forward_funded
     clock = HistoricalClock(pd.Timestamp(window[0]) + pd.Timedelta(hours=16))
     prices = research["panels"]["close"].copy()
     filings = form4.copy()
@@ -97,7 +110,7 @@ def test_full_pipeline_matched_state():
     start_cash = float(canonical["daily"].loc[start, "cash"])
     conn.execute(
         "INSERT INTO account(account_id, strategy_version, config_hash, activation_utc, initial_capital, cash, last_settled_session, status) VALUES (?,?,?,?,?,?,?,?)",
-        ("EVENT_ALPHA_V9_FINAL", "1.0.0", "pipe", "2016-01-01T00:00:00+00:00", 100000.0, start_cash, None, "ACTIVE"),
+        ("EVENT_ALPHA_V9_FINAL", "1.0.0", "pipe", "2016-01-01T00:00:00+00:00", 100000.0, start_cash, str(pd.Timestamp(start).date()), "ACTIVE"),
     )
     holdings = canonical["holdings"].loc[start]
     for ticker, value in holdings.items():
@@ -113,6 +126,10 @@ def test_full_pipeline_matched_state():
 
     cash_gaps = []
     nav_gaps = []
+    fee_gaps = []
+    interest_gaps = []
+    weight_gaps = []
+    holding_mismatches = []
     # Generate decisions with the production as-of path, then settle. Do not insert canonical targets.
     for i, session in enumerate(window[:-1]):
         clock.advance(pd.Timestamp(session) + pd.Timedelta(hours=16))
@@ -120,8 +137,25 @@ def test_full_pipeline_matched_state():
         assert asof_prices.index.max() <= pd.Timestamp(session)
         asof = build_asof_inputs(research["panels"], form4, earnings, etf_opens, etf_closes, session, precomputed=precomputed)
         nxt = window[i + 1]
+        # The execution-session equity scale uses the open-to-open return that completes at this open.
+        clock.advance(pd.Timestamp(nxt) + pd.Timedelta(hours=9, minutes=30))
+        execution_scale = float(precomputed["scale"].loc[pd.Timestamp(nxt)])
         positions = {r["ticker"]: r["shares"] for r in conn.execute("SELECT ticker, shares FROM positions").fetchall()}
-        built = generate_next_targets(asof, nxt, pd.Timestamp("2016-01-01"), positions, cold_start=False, planned=planned)
+        built = generate_next_targets(
+            asof,
+            nxt,
+            pd.Timestamp("2016-01-01"),
+            positions,
+            cold_start=False,
+            planned=planned,
+            execution_scale=execution_scale,
+        )
+        canon_eq = research["equity_weights"].loc[nxt].astype(float)
+        fwd_eq = built["equity_weights"].reindex(canon_eq.index).fillna(0.0)
+        weight_gaps.append(float((canon_eq - fwd_eq).abs().max()) if len(canon_eq) else 0.0)
+        for ticker in ORIGINAL_ETFS:
+            weight_gaps.append(abs(float(built["etf_targets"].get(ticker, 0.0)) - float(research["etf_targets"].loc[nxt, ticker])))
+        weight_gaps.append(abs(float(built["allocation"]["equity"]) - float(spec["allocation"].loc[nxt, "equity"])))
         persist_versioned_decision(
             conn,
             decision_session=str(pd.Timestamp(session).date()),
@@ -136,23 +170,46 @@ def test_full_pipeline_matched_state():
         )
         conn.commit()
         account = dict(conn.execute("SELECT * FROM account").fetchone())
+        fees_before = float(conn.execute("SELECT COALESCE(SUM(fee),0) FROM fills").fetchone()[0])
+        interest_before = float(conn.execute("SELECT COALESCE(SUM(interest),0) FROM cash_intervals").fetchone()[0])
         settle_session(conn, account, str(pd.Timestamp(nxt).date()), panels=research["panels"], etf_opens=etf_opens)
         conn.commit()
         cash = float(conn.execute("SELECT cash FROM account").fetchone()[0])
         cash_gaps.append(abs(cash - float(canonical["daily"].loc[nxt, "cash"])))
-        nav_row = conn.execute("SELECT closing_nav FROM daily_nav ORDER BY session DESC LIMIT 1").fetchone()
+        fees_after = float(conn.execute("SELECT COALESCE(SUM(fee),0) FROM fills").fetchone()[0])
+        interest_after = float(conn.execute("SELECT COALESCE(SUM(interest),0) FROM cash_intervals").fetchone()[0])
+        fee_gaps.append(abs((fees_after - fees_before) - float(canonical["daily"].loc[nxt, "fees"])))
+        interest_gaps.append(abs((interest_after - interest_before) - float(canonical["daily"].loc[session, "interest"])))
+        nav_row = conn.execute("SELECT closing_nav FROM daily_nav WHERE session=?", (str(pd.Timestamp(session).date()),)).fetchone()
         if nav_row:
-            nav_gaps.append(abs(float(nav_row[0]) - float(canonical["daily"].loc[nxt, "nav"])))
+            # Canonical daily NAV is the next-open valuation of the labeled interval.
+            nav_gaps.append(abs(float(nav_row[0]) - float(canonical["daily"].loc[session, "nav"])))
+        forward_shares = {r["ticker"]: float(r["shares"]) for r in conn.execute("SELECT ticker, shares FROM positions").fetchall()}
+        for ticker, value in canonical["holdings"].loc[nxt].items():
+            px = float(research["opens"].loc[nxt, ticker]) if ticker in research["opens"].columns else np.nan
+            canon_shares = 0.0 if (not np.isfinite(px) or px <= 0 or abs(float(value)) <= 1e-8) else float(value) / px
+            if abs(forward_shares.get(ticker, 0.0) - canon_shares) > 1e-6:
+                holding_mismatches.append(str(pd.Timestamp(nxt).date()))
+                break
     conn.close()
     report = {
         "sessions": len(window),
         "max_cash_gap": max(cash_gaps) if cash_gaps else None,
         "max_nav_gap": max(nav_gaps) if nav_gaps else None,
-        "availability_note": "Closing prices are exposed only after the simulated post-close clock. Opening settlement uses the next session open.",
+        "max_fee_gap": max(fee_gaps) if fee_gaps else None,
+        "max_interest_gap": max(interest_gaps) if interest_gaps else None,
+        "max_weight_gap": max(weight_gaps) if weight_gaps else None,
+        "holding_mismatches": len(holding_mismatches),
+        "availability_note": "Closing prices are exposed only after the simulated post-close clock. Execution-session scale and settlement use the next session open.",
     }
     (ROOT / "outputs" / "event_alpha_final" / "release_audit" / "full_pipeline_matched.json").write_text(pd.Series(report).to_json(), encoding="utf-8")
     assert report["sessions"] >= 252
     assert report["max_cash_gap"] is not None and report["max_cash_gap"] <= 0.01, report
+    assert report["max_nav_gap"] is not None and report["max_nav_gap"] <= 0.01, report
+    assert report["max_fee_gap"] is not None and report["max_fee_gap"] <= 0.01, report
+    assert report["max_interest_gap"] is not None and report["max_interest_gap"] <= 0.01, report
+    assert report["max_weight_gap"] is not None and report["max_weight_gap"] <= 1e-8, report
+    assert report["holding_mismatches"] == 0, report
 
 
 def test_full_pipeline_cold_start():

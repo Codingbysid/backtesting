@@ -51,6 +51,8 @@ def build_asof_inputs(panels, form4, earnings, etf_opens, etf_closes, asof, prec
         events = [event for event in precomputed["events"] if pd.Timestamp(event.signal_date) <= pd.Timestamp(asof)]
         built = {"events": events, "s1": [], "s2_f": [], "s4": []}
         daily = precomputed["equity_returns"].reindex(calendar).fillna(0.0)
+        # Decision-time scale is the last scale whose interval has completed.
+        # The execution-session scale is applied only after that open is known.
         scale = float(precomputed["scale"].reindex(calendar).iloc[-1])
     etf_closes = etf_closes.loc[: pd.Timestamp(asof)]
     etf_opens = etf_opens.loc[: pd.Timestamp(asof)]
@@ -72,15 +74,21 @@ def build_asof_inputs(panels, form4, earnings, etf_opens, etf_closes, asof, prec
     }
 
 
-def generate_next_targets(asof_inputs, next_exec, activation, existing_positions, cold_start=True, planned=None):
+def generate_next_targets(asof_inputs, next_exec, activation, existing_positions, cold_start=True, planned=None, execution_scale=None):
     last = pd.Timestamp(asof_inputs["calendar"][-1])
+    next_exec = pd.Timestamp(next_exec)
+    if execution_scale is None:
+        if next_exec in asof_inputs["calendar"] and "scale_series" in asof_inputs and next_exec in asof_inputs["scale_series"].index:
+            execution_scale = float(asof_inputs["scale_series"].loc[next_exec])
+        else:
+            execution_scale = float(asof_inputs["scale"])
     return build_next_execution_targets(
         asof_inputs["events"],
         asof_inputs["panels"],
         asof_inputs["equity_returns"].reindex(asof_inputs["calendar"]).fillna(0.0),
         asof_inputs["share_returns"].reindex(asof_inputs["calendar"]).fillna(0.0),
         asof_inputs["closes_full"],
-        float(asof_inputs["scale_series"].loc[pd.Timestamp(next_exec)]) if "scale_series" in asof_inputs and pd.Timestamp(next_exec) in asof_inputs["scale_series"].index else asof_inputs["scale"],
+        float(execution_scale),
         last,
         next_exec,
         activation,

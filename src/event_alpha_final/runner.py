@@ -295,6 +295,7 @@ def _build_forward_inputs():
         "equity_returns": daily,
         "lots": lots,
         "scale": float(replay["replay"]["daily"]["scale"].reindex(calendar).iloc[-1]),
+        "scale_series": replay["replay"]["daily"]["scale"].reindex(calendar),
         "closes_full": closes_full,
         "share_returns": share,
     }
@@ -350,6 +351,56 @@ def _created_before_open(created_utc, session):
     return created.tz_convert("America/New_York") < open_ts
 
 
+def _execution_scale(inputs, session):
+    session = pd.Timestamp(session)
+    series = inputs.get("scale_series")
+    if series is not None and session in series.index and pd.notna(series.loc[session]):
+        return float(series.loc[session])
+    return float(inputs["scale"])
+
+
+def refresh_pending_execution_targets(conn, account, session):
+    """Apply the execution-session scale once that open is known. Does not use a future close."""
+    session = pd.Timestamp(session)
+    pending = conn.execute(
+        "SELECT COUNT(*) FROM orders WHERE status='PENDING' AND execution_session=?",
+        (str(session.date()),),
+    ).fetchone()[0]
+    if not pending:
+        return 0
+    inputs = _build_forward_inputs()
+    calendar = pd.DatetimeIndex(inputs["calendar"])
+    if session not in calendar:
+        return 0
+    pos = int(calendar.get_loc(session))
+    if pos == 0:
+        return 0
+    last = pd.Timestamp(calendar[pos - 1])
+    activation = _activation_date(account)
+    existing = {p["ticker"]: p["shares"] for p in _load_positions(conn)}
+    built = build_next_execution_targets(
+        inputs["events"],
+        inputs["panels"],
+        inputs["equity_returns"].reindex(calendar).fillna(0.0),
+        inputs.get("share_returns", pd.Series(0.0, index=calendar)),
+        inputs["closes_full"].loc[:last],
+        _execution_scale(inputs, session),
+        last,
+        session,
+        activation,
+        existing,
+        cold_start=True,
+    )
+    updated = 0
+    for ticker, weight in built["targets"].items():
+        cur = conn.execute(
+            "UPDATE orders SET target_weight=? WHERE status='PENDING' AND execution_session=? AND ticker=?",
+            (float(weight), str(session.date()), ticker),
+        )
+        updated += cur.rowcount
+    return updated
+
+
 def settle_available_orders(conn, account):
     panels = combined_equity_panel()
     etf_opens, _ = combined_etf_history()
@@ -357,6 +408,8 @@ def settle_available_orders(conn, account):
     sessions = [str(pd.Timestamp(day).date()) for day in panels["open"].index if pd.Timestamp(day) <= last_price]
     activation = _activation_date(account)
     sessions = [session for session in sessions if pd.Timestamp(session) > activation]
+    for session in sessions:
+        refresh_pending_execution_targets(conn, account, session)
     return process_completed_sessions(conn, account, sessions)
 
 
@@ -487,7 +540,7 @@ def phase_daily(dry_run=False, db_path=None):
                     inputs["equity_returns"].reindex(calendar).fillna(0.0),
                     inputs.get("share_returns", pd.Series(0.0, index=calendar)),
                     inputs["closes_full"],
-                    inputs["scale"],
+                    _execution_scale(inputs, next_exec) if pd.Timestamp(next_exec) in inputs["calendar"] else inputs["scale"],
                     last_data,
                     next_exec,
                     activation,

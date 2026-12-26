@@ -181,7 +181,16 @@ def main():
             session,
             precomputed=precomputed,
         )
-        built = generate_next_targets(asof, nxt, pd.Timestamp("2016-01-01"), {}, cold_start=False, planned=planned)
+        execution_scale = float(precomputed["scale"].loc[nxt])
+        built = generate_next_targets(
+            asof,
+            nxt,
+            pd.Timestamp("2016-01-01"),
+            {},
+            cold_start=False,
+            planned=planned,
+            execution_scale=execution_scale,
+        )
         canon_eq = research["equity_weights"].loc[nxt].astype(float)
         fwd_eq = built["equity_weights"].reindex(canon_eq.index).fillna(0.0)
         # Research weights are already scaled. Compare scaled equity weights.

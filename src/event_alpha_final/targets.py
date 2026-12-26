@@ -6,7 +6,7 @@ import pandas as pd
 
 from src.event_alpha.config import EQUITY_UNIVERSE, EventAlphaConfig
 from src.event_alpha.portfolio import simulate_overlapping_events
-from src.event_alpha_v71.run import etf_target_on_eval
+from src.event_alpha_v71.trend import decision_targets, execution_schedule
 from src.event_alpha_v8.etf import ORIGINAL_ETFS
 from src.event_alpha_final.account import combination_target
 from src.event_alpha_final.accounting import complete_target_weights
@@ -46,11 +46,24 @@ def extend_calendar(calendar, extra_sessions=62):
     return pd.DatetimeIndex(list(calendar) + future)
 
 
-def plan_lots(events, opens, calendar):
-    """Plan lots on an extended calendar so a last-day signal can enter next session."""
-    extended = extend_calendar(calendar)
+def plan_lots(events, opens, calendar, extend_through=None):
+    """Plan funded lots on the observed calendar.
+
+    A live decision may append only the known next execution session so a
+    last-session signal can enter at the following open. Historical replay
+    must not invent sessions past the research calendar.
+    """
+    calendar = pd.DatetimeIndex(calendar).sort_values().unique()
+    extended = calendar
+    if extend_through is not None and len(calendar) and pd.Timestamp(extend_through) > pd.Timestamp(calendar[-1]):
+        future = xnys_calendar(pd.Timestamp(calendar[-1]) + pd.Timedelta(days=1), pd.Timestamp(extend_through) + pd.Timedelta(days=7))
+        extra = [day for day in future if pd.Timestamp(calendar[-1]) < day <= pd.Timestamp(extend_through)]
+        extended = pd.DatetimeIndex(list(calendar) + extra)
     frame = opens.reindex(extended)
-    frame = frame.ffill()
+    if extend_through is not None and len(extended) > len(calendar):
+        # Eligibility only: the appended session has no observed open yet.
+        # Share execution later uses the real opening print.
+        frame = frame.ffill()
     if not events:
         return [], extended, {"trades": None}
     sim = simulate_overlapping_events(events, frame, CFG, delay_bars=0)
@@ -87,7 +100,8 @@ def equity_weights_for_session(events, opens, calendar, session, scale, activati
         if cold_start:
             extended_for_eligibility = extend_calendar(work_calendar)
             work_events = forward_events(work_events, activation, extended_for_eligibility)
-        planned = plan_lots(work_events, opens, work_calendar)
+        extend_through = session if len(work_calendar) and session > pd.Timestamp(work_calendar[-1]) else None
+        planned = plan_lots(work_events, opens, work_calendar, extend_through=extend_through)
     lots, extended, sim = planned
     names = [ticker for ticker in EQUITY_UNIVERSE if ticker in opens.columns]
     weights = pd.Series(0.0, index=names)
@@ -114,21 +128,57 @@ def equity_weights_for_session(events, opens, calendar, session, scale, activati
 
 
 def next_etf_targets(closes, last_session, next_exec):
-    calendar = pd.DatetimeIndex([pd.Timestamp(next_exec)])
-    # Include history through last_session so the weekly decision is known.
-    hist = closes.loc[: pd.Timestamp(last_session)]
-    targets = etf_target_on_eval(hist, pd.DatetimeIndex(list(hist.index[-5:]) + [pd.Timestamp(next_exec)]))
-    return targets.loc[pd.Timestamp(next_exec), ORIGINAL_ETFS]
+    """ETF target executable at next_exec, using closes only through last_session.
+
+    The next session is appended to the schedule calendar so a week-end decision
+    can execute on the following open. No future close is introduced.
+    """
+    last_session = pd.Timestamp(last_session)
+    next_exec = pd.Timestamp(next_exec)
+    hist = closes.loc[:last_session, list(ORIGINAL_ETFS)]
+    if hist.empty:
+        raise ValueError("No ETF closes available through the decision session")
+    decided = decision_targets(hist)
+    schedule_calendar = hist.index.union(pd.DatetimeIndex([next_exec])).sort_values()
+    schedule = execution_schedule(schedule_calendar, schedule_calendar, delay_bars=0)
+    current = pd.Series(0.0, index=list(ORIGINAL_ETFS))
+    for dt in schedule_calendar:
+        row = schedule.loc[dt]
+        if bool(row["execute"]) and pd.notna(row["decision_date"]):
+            decision = pd.Timestamp(row["decision_date"])
+            if decision not in decided.index:
+                raise RuntimeError(f"ETF decision {decision.date()} is unavailable")
+            current = decided.loc[decision, list(ORIGINAL_ETFS)].astype(float)
+        if pd.Timestamp(dt) == next_exec:
+            return current
+    raise RuntimeError("Next ETF execution session was not on the schedule calendar")
 
 
 def next_allocation(equity_returns, defensive_returns, next_exec):
+    """Equal-risk allocation for the next execution, using completed returns only.
+
+    extra_lag=1 means the execution-session weight depends on returns completed
+    before that session. A copied future return is not inserted.
+    """
     equity_returns = equity_returns.astype(float)
     defensive_returns = defensive_returns.astype(float)
     next_exec = pd.Timestamp(next_exec)
-    if next_exec not in equity_returns.index:
-        equity_returns = pd.concat([equity_returns, pd.Series({next_exec: float(equity_returns.iloc[-1])})]).sort_index()
-        defensive_returns = pd.concat([defensive_returns, pd.Series({next_exec: float(defensive_returns.iloc[-1])})]).sort_index()
-    allocation, _, _ = calculate_allocation(equity_returns, defensive_returns)
+    equity_returns = equity_returns.loc[equity_returns.index < next_exec]
+    defensive_returns = defensive_returns.loc[defensive_returns.index < next_exec]
+    if not equity_returns.index.equals(defensive_returns.index):
+        raise ValueError("Component calendars differ")
+    if equity_returns.empty:
+        raise ValueError("No completed sleeve returns before execution")
+    # Index anchor only. extra_lag=1 shifts by two sessions, so this placeholder
+    # cannot enter the execution-session volatility estimate.
+    anchor_eq = pd.concat([equity_returns, pd.Series({next_exec: 0.0})]).sort_index()
+    anchor_def = pd.concat([defensive_returns, pd.Series({next_exec: 0.0})]).sort_index()
+    allocation, _, _ = calculate_allocation(anchor_eq, anchor_def)
+    alt_eq = pd.concat([equity_returns, pd.Series({next_exec: 1.0})]).sort_index()
+    alt_def = pd.concat([defensive_returns, pd.Series({next_exec: -1.0})]).sort_index()
+    alternate, _, _ = calculate_allocation(alt_eq, alt_def)
+    if abs(float(allocation.loc[next_exec, "equity"]) - float(alternate.loc[next_exec, "equity"])) > 1e-12:
+        raise RuntimeError("Execution allocation depends on an unobserved return")
     return allocation.loc[next_exec]
 
 
