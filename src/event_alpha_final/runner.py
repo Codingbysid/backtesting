@@ -657,7 +657,7 @@ def phase_refresh_decision(db_path=None):
                 inputs["equity_returns"].reindex(calendar).fillna(0.0),
                 inputs["share_returns"].reindex(calendar).fillna(0.0),
                 inputs["closes_full"],
-                inputs["scale"],
+                _execution_scale(inputs, next_exec) if pd.Timestamp(next_exec) in inputs["calendar"] else inputs["scale"],
                 last_data,
                 next_exec,
                 activation,

@@ -1,0 +1,7 @@
+# Paths excluded from future Event Alpha release bundles.
+outputs/
+**/__pycache__/
+**/test_*.py
+**/*_test.py
+reports/
+.git/
